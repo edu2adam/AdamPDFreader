@@ -22,7 +22,8 @@ jobs:
           - { nombre: windows, sistema: windows-latest }
           - { nombre: windows-arm, sistema: windows-11-arm } #Lo acabo de agregar en esta versión
           - { nombre: linux, sistema: ubuntu-22.04 } # más viejo = compatible con más distribuciones
-          - { nombre: macos, sistema: macos-latest }
+          # En pausa: GitHub no la está pudiendo compilar. Para reactivarla, quitar el #.
+          #- { nombre: macos, sistema: macos-latest }
     defaults:
       run:
         shell: bash
@@ -81,7 +82,18 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null
-      - run: gradle -p android assembleRelease
+      - name: Compilar y firmar el APK
+        env:
+          FIRMA: ${{ secrets.FIRMA_ANDROID }}
+          ADAMPDF_FIRMA_CLAVE: ${{ secrets.FIRMA_ANDROID_CLAVE }}
+        run: |
+          if [ -n "$FIRMA" ]; then
+            printf %s "$FIRMA" | base64 -d > "$RUNNER_TEMP/firma.jks"
+            export ADAMPDF_FIRMA="$RUNNER_TEMP/firma.jks"
+          else
+            echo "::warning::Sin firma propia: este APK no se va a poder instalar encima de otro."
+          fi
+          gradle -p android assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: AdamPDFreader-android
@@ -135,6 +147,8 @@ jobs:
           cp descargas/AdamPDFreader-windows/*.exe "salida/AdamPDFreader-$V-windows.exe"
           cp descargas/AdamPDFreader-windows-arm/*.exe "salida/AdamPDFreader-$V-windows-arm64.exe"
           cp descargas/AdamPDFreader-linux/*.tar.gz "salida/AdamPDFreader-$V-linux.tar.gz"
-          cp descargas/AdamPDFreader-macos/*.zip "salida/AdamPDFreader-$V-macos.zip"
+          if [ -d descargas/AdamPDFreader-macos ]; then # falta cuando está en pausa
+            cp descargas/AdamPDFreader-macos/*.zip "salida/AdamPDFreader-$V-macos.zip"
+          fi
           cp descargas/AdamPDFreader-android/*.apk "salida/AdamPDFreader-$V-android.apk"
           gh release create "$V" salida/* --title "AdamPDFreader $V" --generate-notes
