@@ -1,0 +1,468 @@
+{
+  "id": "pastel",
+  "nombre": "Modo Pastel / Suave",
+  "version": 1,
+  "modo": "claro",
+  "descripcion": "Fondo crema (#FFFDF9) con lavanda, menta y durazno como colores de superficie y de botones, acentos desaturados y texto en gris carbón (#3D3D3D). Los pasteles no se usan como color de texto; los botones llevan letra gris carbón.",
+  "nota": "Cada entrada es una variable CSS de estilos.css que se asigna en :root al aplicar el tema. Las marcadas «(opcional)» no existen en el Classic Theme: si un tema no las define, esa zona usa el valor de siempre.",
+  "colores": [
+    {
+      "variable": "--c-fondo-pagina",
+      "valor": "#fffdf9",
+      "grupo": "Fondos y superficies",
+      "uso": "Fondo de toda la página"
+    },
+    {
+      "variable": "--c-barra-superior",
+      "valor": "#f3f0fc",
+      "grupo": "Fondos y superficies",
+      "uso": "Fondo de la barra superior"
+    },
+    {
+      "variable": "--c-menu-lateral",
+      "valor": "#f8f6fe",
+      "grupo": "Fondos y superficies",
+      "uso": "Fondo del menú lateral"
+    },
+    {
+      "variable": "--c-panel",
+      "valor": "#fffefb",
+      "grupo": "Fondos y superficies",
+      "uso": "Paneles, tarjetas y tablas"
+    },
+    {
+      "variable": "--c-panel-2",
+      "valor": "#f5f3ff",
+      "grupo": "Fondos y superficies",
+      "uso": "Superficie secundaria (botones del menú, ítems)"
+    },
+    {
+      "variable": "--c-panel-3",
+      "valor": "#eeebfa",
+      "grupo": "Fondos y superficies",
+      "uso": "Superficie terciaria y filas alternas"
+    },
+    {
+      "variable": "--c-panel-4",
+      "valor": "#e6e6fa",
+      "grupo": "Fondos y superficies",
+      "uso": "Superficie de énfasis suave (pasar el mouse)"
+    },
+    {
+      "variable": "--c-borde",
+      "valor": "#d6d0ec",
+      "grupo": "Fondos y superficies",
+      "uso": "Bordes y separadores"
+    },
+    {
+      "variable": "--c-texto",
+      "valor": "#3d3d3d",
+      "grupo": "Texto y campos",
+      "uso": "Texto sobre fondo oscuro"
+    },
+    {
+      "variable": "--c-letra-sobre-color",
+      "valor": "#3d3d3d",
+      "grupo": "Texto y campos",
+      "uso": "Texto sobre botones de color"
+    },
+    {
+      "variable": "--c-placeholder",
+      "valor": "rgba(61, 61, 61, 0.66)",
+      "grupo": "Texto y campos",
+      "uso": "Textos de ejemplo de los campos"
+    },
+    {
+      "variable": "--c-campo-fondo",
+      "valor": "#e0f2f1",
+      "grupo": "Texto y campos",
+      "uso": "Fondo de campos de formulario y filtros"
+    },
+    {
+      "variable": "--c-campo-fondo-bloqueado",
+      "valor": "#edf6f5",
+      "grupo": "Texto y campos",
+      "uso": "Fondo de campos bloqueados o de solo lectura"
+    },
+    {
+      "variable": "--c-acento",
+      "valor": "#7a5230",
+      "grupo": "Acento y estados",
+      "uso": "Amarillo: encabezados, submenús y foco"
+    },
+    {
+      "variable": "--c-info",
+      "valor": "#2f64a0",
+      "grupo": "Acento y estados",
+      "uso": "Azul de información"
+    },
+    {
+      "variable": "--c-exito",
+      "valor": "#2b6e50",
+      "grupo": "Acento y estados",
+      "uso": "Verde de éxito"
+    },
+    {
+      "variable": "--c-exito-claro",
+      "valor": "#245c43",
+      "grupo": "Acento y estados",
+      "uso": "Verde claro de éxito"
+    },
+    {
+      "variable": "--c-error",
+      "valor": "#b04a42",
+      "grupo": "Acento y estados",
+      "uso": "Rojo de error"
+    },
+    {
+      "variable": "--c-error-texto",
+      "valor": "#a03e37",
+      "grupo": "Acento y estados",
+      "uso": "Texto de error"
+    },
+    {
+      "variable": "--c-azul",
+      "valor": "#c4d8f5",
+      "grupo": "Botones",
+      "uso": "Botón azul (buscar, ver)"
+    },
+    {
+      "variable": "--c-azul-h",
+      "valor": "#b6c9e6",
+      "grupo": "Botones",
+      "uso": "Botón azul al pasar el mouse"
+    },
+    {
+      "variable": "--c-verde",
+      "valor": "#c3ebd9",
+      "grupo": "Botones",
+      "uso": "Botón verde (confirmar)"
+    },
+    {
+      "variable": "--c-verde-h",
+      "valor": "#b5dcca",
+      "grupo": "Botones",
+      "uso": "Botón verde al pasar el mouse"
+    },
+    {
+      "variable": "--c-naranja",
+      "valor": "#ffd5bd",
+      "grupo": "Botones",
+      "uso": "Botón naranja (editar, limpiar)"
+    },
+    {
+      "variable": "--c-naranja-h",
+      "valor": "#f0c6af",
+      "grupo": "Botones",
+      "uso": "Botón naranja al pasar el mouse"
+    },
+    {
+      "variable": "--c-rojo",
+      "valor": "#ffc4c0",
+      "grupo": "Botones",
+      "uso": "Botón rojo (cancelar, eliminar)"
+    },
+    {
+      "variable": "--c-rojo-h",
+      "valor": "#f0b6b2",
+      "grupo": "Botones",
+      "uso": "Botón rojo al pasar el mouse"
+    },
+    {
+      "variable": "--c-violeta",
+      "valor": "#d9d3f5",
+      "grupo": "Botones",
+      "uso": "Botón y títulos violeta"
+    },
+    {
+      "variable": "--c-violeta-h",
+      "valor": "#cac4e6",
+      "grupo": "Botones",
+      "uso": "Violeta al pasar el mouse"
+    },
+    {
+      "variable": "--c-violeta-claro",
+      "valor": "#cfc4f7",
+      "grupo": "Botones",
+      "uso": "Violeta claro (actualizar)"
+    },
+    {
+      "variable": "--c-celeste",
+      "valor": "#bfe6f0",
+      "grupo": "Botones",
+      "uso": "Botón celeste"
+    },
+    {
+      "variable": "--c-barra-fondo",
+      "valor": "#f1eefa",
+      "grupo": "Barras de desplazamiento",
+      "uso": "Carril de la barra de desplazamiento"
+    },
+    {
+      "variable": "--c-barra-pulgar",
+      "valor": "#cfc8e8",
+      "grupo": "Barras de desplazamiento",
+      "uso": "Pulgar de la barra"
+    },
+    {
+      "variable": "--c-barra-pulgar-h",
+      "valor": "#aaa0d2",
+      "grupo": "Barras de desplazamiento",
+      "uso": "Pulgar al pasar el mouse"
+    },
+    {
+      "variable": "--gv-s1",
+      "valor": "#4f86c6",
+      "grupo": "Gráficos",
+      "uso": "Serie 1"
+    },
+    {
+      "variable": "--gv-s2",
+      "valor": "#d4764f",
+      "grupo": "Gráficos",
+      "uso": "Serie 2"
+    },
+    {
+      "variable": "--gv-s3",
+      "valor": "#3f9f7e",
+      "grupo": "Gráficos",
+      "uso": "Serie 3"
+    },
+    {
+      "variable": "--gv-s4",
+      "valor": "#b88a1f",
+      "grupo": "Gráficos",
+      "uso": "Serie 4"
+    },
+    {
+      "variable": "--gv-s5",
+      "valor": "#c0638f",
+      "grupo": "Gráficos",
+      "uso": "Serie 5"
+    },
+    {
+      "variable": "--gv-s6",
+      "valor": "#6a9a46",
+      "grupo": "Gráficos",
+      "uso": "Serie 6"
+    },
+    {
+      "variable": "--gv-s7",
+      "valor": "#7f72c9",
+      "grupo": "Gráficos",
+      "uso": "Serie 7"
+    },
+    {
+      "variable": "--gv-s8",
+      "valor": "#c96868",
+      "grupo": "Gráficos",
+      "uso": "Serie 8"
+    },
+    {
+      "variable": "--gv-so",
+      "valor": "#77757f",
+      "grupo": "Gráficos",
+      "uso": "Serie «otros»"
+    },
+    {
+      "variable": "--c-msg-error-fondo",
+      "valor": "#ffe9e6",
+      "grupo": "Mensajes y estados",
+      "uso": "Fondo de los avisos de error (opcional)"
+    },
+    {
+      "variable": "--c-msg-error-borde",
+      "valor": "#f0bcb5",
+      "grupo": "Mensajes y estados",
+      "uso": "Borde de los avisos de error (opcional)"
+    },
+    {
+      "variable": "--c-msg-error-texto",
+      "valor": "#7a2f28",
+      "grupo": "Mensajes y estados",
+      "uso": "Texto de los avisos de error (opcional)"
+    },
+    {
+      "variable": "--c-msg-aviso-fondo",
+      "valor": "#fff3d6",
+      "grupo": "Mensajes y estados",
+      "uso": "Fondo de las advertencias (opcional)"
+    },
+    {
+      "variable": "--c-msg-aviso-borde",
+      "valor": "#ecd08f",
+      "grupo": "Mensajes y estados",
+      "uso": "Borde de las advertencias (opcional)"
+    },
+    {
+      "variable": "--c-msg-aviso-texto",
+      "valor": "#6b4a00",
+      "grupo": "Mensajes y estados",
+      "uso": "Texto de las advertencias (opcional)"
+    },
+    {
+      "variable": "--c-msg-ok-fondo",
+      "valor": "#e4f5ec",
+      "grupo": "Mensajes y estados",
+      "uso": "Fondo de los avisos de éxito (opcional)"
+    },
+    {
+      "variable": "--c-msg-ok-borde",
+      "valor": "#a8d8bf",
+      "grupo": "Mensajes y estados",
+      "uso": "Borde de los avisos de éxito (opcional)"
+    },
+    {
+      "variable": "--c-msg-ok-texto",
+      "valor": "#1f5a3f",
+      "grupo": "Mensajes y estados",
+      "uso": "Texto de los avisos de éxito (opcional)"
+    },
+    {
+      "variable": "--c-ok-vivo",
+      "valor": "#2b8a63",
+      "grupo": "Mensajes y estados",
+      "uso": "Verde vivo: rueda de carga y caja abierta (opcional)"
+    },
+    {
+      "variable": "--c-texto-ok",
+      "valor": "#2b6e50",
+      "grupo": "Mensajes y estados",
+      "uso": "Texto o borde positivo (aumentos, caja abierta, notificación ok) (opcional)"
+    },
+    {
+      "variable": "--c-texto-error",
+      "valor": "#a03e37",
+      "grupo": "Mensajes y estados",
+      "uso": "Texto o borde negativo (bajas, egresos, vencidos) (opcional)"
+    },
+    {
+      "variable": "--c-texto-aviso",
+      "valor": "#7a5230",
+      "grupo": "Mensajes y estados",
+      "uso": "Texto o borde de aviso (reposición, alertas, por vencer) (opcional)"
+    },
+    {
+      "variable": "--c-texto-2",
+      "valor": "#4a4a4a",
+      "grupo": "Texto y campos",
+      "uso": "Texto secundario fuerte (nombres de ranking, enlaces, etiquetas de gráfico) (opcional)"
+    },
+    {
+      "variable": "--c-texto-suave",
+      "valor": "#62606e",
+      "grupo": "Texto y campos",
+      "uso": "Texto de apoyo (ejes de gráficos, aclaraciones, campos de solo lectura) (opcional)"
+    },
+    {
+      "variable": "--c-neutro",
+      "valor": "#77757f",
+      "grupo": "Gráficos",
+      "uso": "Gris de apoyo: ejes, barras neutras, caja cerrada (opcional)"
+    },
+    {
+      "variable": "--c-tooltip-fondo",
+      "valor": "#ffffff",
+      "grupo": "Fondos y superficies",
+      "uso": "Fondo del globo de ayuda de los gráficos (opcional)"
+    },
+    {
+      "variable": "--c-borde-2",
+      "valor": "#d6d0ec",
+      "grupo": "Fondos y superficies",
+      "uso": "Borde secundario (globo de gráficos, selector de dólar) (opcional)"
+    },
+    {
+      "variable": "--c-fila-detalle",
+      "valor": "#faf8ff",
+      "grupo": "Fondos y superficies",
+      "uso": "Fondo del detalle desplegable de un pedido (opcional)"
+    },
+    {
+      "variable": "--c-superficie-alt",
+      "valor": "#f1eefc",
+      "grupo": "Fondos y superficies",
+      "uso": "Pestañas inactivas, selector de dólar y rango personalizado (opcional)"
+    },
+    {
+      "variable": "--c-superficie-hover",
+      "valor": "#e6e6fa",
+      "grupo": "Fondos y superficies",
+      "uso": "Superficie al pasar el mouse por pestañas y períodos (opcional)"
+    },
+    {
+      "variable": "--c-tarjeta",
+      "valor": "#f5f3ff",
+      "grupo": "Fondos y superficies",
+      "uso": "Tarjetas del Inicio (opcional)"
+    },
+    {
+      "variable": "--c-tarjeta-2",
+      "valor": "#faf9ff",
+      "grupo": "Fondos y superficies",
+      "uso": "Resumen de Caja y barras de armado de pedidos (opcional)"
+    },
+    {
+      "variable": "--c-lista-fondo",
+      "valor": "#ffffff",
+      "grupo": "Texto y campos",
+      "uso": "Fondo de las opciones de las listas desplegables (opcional)"
+    },
+    {
+      "variable": "--c-velo",
+      "valor": "rgba(61, 61, 61, 0.04)",
+      "grupo": "Fondos y superficies",
+      "uso": "Tinte muy suave sobre un panel (resumen de cobro, veredicto) (opcional)"
+    },
+    {
+      "variable": "--c-linea",
+      "valor": "rgba(61, 61, 61, 0.14)",
+      "grupo": "Fondos y superficies",
+      "uso": "Línea fina de separación (pestañas, subtítulos) (opcional)"
+    },
+    {
+      "variable": "--c-linea-fuerte",
+      "valor": "rgba(61, 61, 61, 0.35)",
+      "grupo": "Fondos y superficies",
+      "uso": "Borde de las muestras de color (opcional)"
+    },
+    {
+      "variable": "--c-chip-neg-fondo",
+      "valor": "#ffe5e1",
+      "grupo": "Etiquetas de estado",
+      "uso": "Fondo de etiquetas negativas (bajo mínimo, automática) y del aviso de falta de permiso (opcional)"
+    },
+    {
+      "variable": "--c-chip-neg-texto",
+      "valor": "#8a3a33",
+      "grupo": "Etiquetas de estado",
+      "uso": "Texto de etiquetas negativas (opcional)"
+    },
+    {
+      "variable": "--c-chip-pos-fondo",
+      "valor": "#d9f1e6",
+      "grupo": "Etiquetas de estado",
+      "uso": "Fondo de etiquetas positivas (recibido) (opcional)"
+    },
+    {
+      "variable": "--c-chip-pos-texto",
+      "valor": "#1f5a3f",
+      "grupo": "Etiquetas de estado",
+      "uso": "Texto de etiquetas positivas (opcional)"
+    }
+  ],
+  "efectos": [
+    {
+      "variable": "--ef-sombra",
+      "valor": "0 2px 8px rgba(120, 110, 170, 0.16)",
+      "grupo": "Efectos",
+      "uso": "Sombra suave violácea de los paneles"
+    },
+    {
+      "variable": "--ef-contorno-control",
+      "valor": "inset 0 0 0 1px rgba(61, 61, 61, 0.22)",
+      "grupo": "Efectos",
+      "uso": "Borde fino de botones y campos (los pasteles casi no se distinguen del fondo sin él)"
+    }
+  ]
+}

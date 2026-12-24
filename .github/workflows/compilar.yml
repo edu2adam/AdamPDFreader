@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   escritorio:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }} # las etiquetas no compilan: publican
     name: ${{ matrix.nombre }}
     runs-on: ${{ matrix.sistema }}
     strategy:
@@ -64,6 +65,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }} # las etiquetas no compilan: publican
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,29 +88,53 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-
   publicar:
-    # Solo cuando se sube una etiqueta de versión, por ejemplo v0.2.1
+    # Solo cuando se sube una etiqueta de versión, por ejemplo v0.2.2. No vuelve a
+    # compilar: publica los archivos que se compilaron al subir ese mismo commit.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [escritorio, android]
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     permissions:
       contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      V: ${{ github.ref_name }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: descargas
+      - name: Buscar la compilación de este commit
+        run: |
+          commit=$(gh api "repos/$GH_REPO/commits/$V" --jq .sha)
+          vacias=0
+          while true; do
+            datos=$(gh api "repos/$GH_REPO/actions/workflows/compilar.yml/runs?head_sha=$commit&per_page=50" \
+              --jq '[.workflow_runs[] | select(.event != "pull_request" and (.head_branch | test("^v[0-9]") | not))] | (map(select(.conclusion == "success")) + .)[0] // empty | "\(.id) \(.status) \(.conclusion)"')
+            read -r id estado resultado <<< "$datos" || true
+            if [ -z "$id" ]; then
+              vacias=$((vacias + 1))
+              if [ "$vacias" -ge 6 ]; then
+                echo "::error::El commit de $V no se compiló. Primero hacé push de la rama y después subí la etiqueta."
+                exit 1
+              fi
+            elif [ "$estado" = completed ]; then
+              if [ "$resultado" != success ]; then
+                echo "::error::La compilación de este commit terminó mal ($resultado). No se publica nada."
+                exit 1
+              fi
+              break
+            fi
+            echo "Esperando la compilación…"
+            sleep 30
+          done
+          echo "Se usa la compilación $id"
+          gh run download "$id" --dir descargas
+
       - name: Crear el Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          V: ${{ github.ref_name }}
         run: |
           mkdir salida
           cp descargas/AdamPDFreader-windows/*.exe "salida/AdamPDFreader-$V-windows.exe"
+          cp descargas/AdamPDFreader-windows-arm/*.exe "salida/AdamPDFreader-$V-windows-arm64.exe"
           cp descargas/AdamPDFreader-linux/*.tar.gz "salida/AdamPDFreader-$V-linux.tar.gz"
           cp descargas/AdamPDFreader-macos/*.zip "salida/AdamPDFreader-$V-macos.zip"
           cp descargas/AdamPDFreader-android/*.apk "salida/AdamPDFreader-$V-android.apk"
-          if [ -d descargas/AdamPDFreader-windows-arm ]; then
-            cp descargas/AdamPDFreader-windows-arm/*.exe "salida/AdamPDFreader-$V-windows-arm64.exe"
-          fi
-          gh release create "$V" salida/* --repo "$GITHUB_REPOSITORY" --title "AdamPDFreader $V" --generate-notes
+          gh release create "$V" salida/* --title "AdamPDFreader $V" --generate-notes

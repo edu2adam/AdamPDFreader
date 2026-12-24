@@ -1,0 +1,225 @@
+{
+  "predeterminado": "classic",
+  "temas": [
+    {
+      "id": "classic",
+      "uiTemaID": 1,
+      "nombre": "Classic Theme",
+      "archivo": "classic-theme.json"
+    },
+    {
+      "id": "light",
+      "uiTemaID": 2,
+      "nombre": "Modo Claro",
+      "archivo": "light-theme.json"
+    },
+    {
+      "id": "dark",
+      "uiTemaID": 3,
+      "nombre": "Modo Oscuro",
+      "archivo": "dark-theme.json"
+    },
+    {
+      "id": "oled",
+      "uiTemaID": 4,
+      "nombre": "Modo Negro Puro / OLED",
+      "archivo": "oled-theme.json"
+    },
+    {
+      "id": "dim",
+      "uiTemaID": 5,
+      "nombre": "Modo Dim / Crepúsculo",
+      "archivo": "dim-theme.json"
+    },
+    {
+      "id": "sepia",
+      "uiTemaID": 6,
+      "nombre": "Modo Sepia / Papel",
+      "archivo": "sepia-theme.json"
+    },
+    {
+      "id": "auto",
+      "uiTemaID": 7,
+      "nombre": "Sincronizar con el Sistema",
+      "descripcion": "Alterna automáticamente entre Modo Claro y Modo Oscuro según la configuración del sistema operativo o del navegador, y cambia en el acto si el sistema cambia. No tiene colores propios: usa los de esos dos temas.",
+      "regla": {
+        "claro": "light",
+        "oscuro": "dark"
+      }
+    },
+    {
+      "id": "contraste",
+      "uiTemaID": 8,
+      "nombre": "Modo Alto Contraste",
+      "archivo": "contraste-theme.json"
+    },
+    {
+      "id": "protanopia",
+      "uiTemaID": 9,
+      "nombre": "Modo Daltónico · Protanopía",
+      "archivo": "protanopia-theme.json"
+    },
+    {
+      "id": "deuteranopia",
+      "uiTemaID": 10,
+      "nombre": "Modo Daltónico · Deuteranopía",
+      "archivo": "deuteranopia-theme.json"
+    },
+    {
+      "id": "tritanopia",
+      "uiTemaID": 11,
+      "nombre": "Modo Daltónico · Tritanopía",
+      "archivo": "tritanopia-theme.json"
+    },
+    {
+      "id": "grises",
+      "uiTemaID": 12,
+      "nombre": "Modo Monocromático / Escala de Grises",
+      "archivo": "grises-theme.json"
+    },
+    {
+      "id": "cristal",
+      "uiTemaID": 13,
+      "nombre": "Modo Cristal",
+      "archivo": "cristal-theme.json"
+    },
+    {
+      "id": "pastel",
+      "uiTemaID": 14,
+      "nombre": "Modo Pastel / Suave",
+      "archivo": "pastel-theme.json"
+    },
+    {
+      "id": "cyberpunk",
+      "uiTemaID": 15,
+      "nombre": "Modo Cyberpunk / Neón",
+      "archivo": "cyberpunk-theme.json"
+    },
+    {
+      "id": "terminal-verde",
+      "uiTemaID": 16,
+      "nombre": "Modo Retro / Terminal · Verde",
+      "archivo": "terminal-verde-theme.json"
+    },
+    {
+      "id": "terminal-ambar",
+      "uiTemaID": 35,
+      "nombre": "Modo Retro / Terminal · Ámbar",
+      "archivo": "terminal-ambar-theme.json"
+    },
+    {
+      "id": "nord",
+      "uiTemaID": 17,
+      "nombre": "Modo Nord / Ártico",
+      "archivo": "nord-theme.json"
+    },
+    {
+      "id": "solarized-claro",
+      "uiTemaID": 18,
+      "nombre": "Modo Solarized · Claro",
+      "archivo": "solarized-claro-theme.json"
+    },
+    {
+      "id": "solarized-oscuro",
+      "uiTemaID": 34,
+      "nombre": "Modo Solarized · Oscuro",
+      "archivo": "solarized-oscuro-theme.json"
+    },
+    {
+      "id": "bosque",
+      "uiTemaID": 19,
+      "nombre": "Modo Bosque / Naturaleza",
+      "archivo": "bosque-theme.json"
+    },
+    {
+      "id": "cafe",
+      "uiTemaID": 20,
+      "nombre": "Modo Café / Espresso",
+      "archivo": "cafe-theme.json"
+    },
+    {
+      "id": "dracula",
+      "uiTemaID": 21,
+      "nombre": "Modo Dracula / Vampiro",
+      "archivo": "dracula-theme.json"
+    },
+    {
+      "id": "monoacento-azul",
+      "uiTemaID": 22,
+      "nombre": "Modo Monocromático de Acento · Azul",
+      "archivo": "monoacento-azul-theme.json"
+    },
+    {
+      "id": "monoacento-violeta",
+      "uiTemaID": 36,
+      "nombre": "Modo Monocromático de Acento · Violeta",
+      "archivo": "monoacento-violeta-theme.json"
+    },
+    {
+      "id": "gruvbox-claro",
+      "uiTemaID": 23,
+      "nombre": "Modo Gruvbox · Claro",
+      "archivo": "gruvbox-claro-theme.json"
+    },
+    {
+      "id": "gruvbox-oscuro",
+      "uiTemaID": 37,
+      "nombre": "Modo Gruvbox · Oscuro",
+      "archivo": "gruvbox-oscuro-theme.json"
+    },
+    {
+      "id": "catppuccin-latte",
+      "uiTemaID": 24,
+      "nombre": "Modo Catppuccin · Latte",
+      "archivo": "catppuccin-latte-theme.json"
+    },
+    {
+      "id": "catppuccin-mocha",
+      "uiTemaID": 38,
+      "nombre": "Modo Catppuccin · Mocha",
+      "archivo": "catppuccin-mocha-theme.json"
+    },
+    {
+      "id": "tokyonight",
+      "uiTemaID": 25,
+      "nombre": "Modo Tokyo Night",
+      "archivo": "tokyonight-theme.json"
+    },
+    {
+      "id": "synthwave",
+      "uiTemaID": 26,
+      "nombre": "Modo Synthwave / Outrun",
+      "archivo": "synthwave-theme.json"
+    },
+    {
+      "id": "neobrutalismo",
+      "uiTemaID": 27,
+      "nombre": "Modo Neobrutalista",
+      "archivo": "neobrutalismo-theme.json"
+    },
+    {
+      "id": "eink",
+      "uiTemaID": 28,
+      "nombre": "Modo E-Ink / Papel Electrónico",
+      "archivo": "eink-theme.json"
+    },
+    {
+      "id": "blueprint",
+      "uiTemaID": 29,
+      "nombre": "Modo Blueprint / Plano Técnico",
+      "archivo": "blueprint-theme.json"
+    },
+    {
+      "id": "nightshift",
+      "uiTemaID": 30,
+      "nombre": "Modo Luz Nocturna / Filtro Azul",
+      "archivo": "nightshift-theme.json"
+    },
+    {
+      "id": "bajoestimulo",
+      "uiTemaID": 31,
+      "nombre": "Modo Bajo Estímulo / Minimalista",
+      "archivo": "bajoestimulo-theme.json"
+    }
+  ]
+}
