@@ -118,6 +118,12 @@ rem Incluye en el .exe la biblioteca de C de Microsoft, para que funcione en cua
 rem Windows aunque no tenga instalado el "Visual C++ Redistributable".
 set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static"
 set "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static"
+rem El ajuste fino de Cargo.toml (LTO) hace que el ultimo paso tarde varios minutos y
+rem parezca trabado. Se deja para las versiones que publica GitHub.
+set "CARGO_PROFILE_RELEASE_LTO=off"
+set "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+echo La primera vez puede tardar bastante. Las siguientes son mucho mas rapidas.
+echo.
 cargo build --release --locked --bin AdamPDFreader --target %1 || (
     call :error "La compilacion fallo. El motivo esta en los mensajes de arriba."
     exit /b 1
