@@ -6,3 +6,7 @@
 /android/app/build
 /android/app/src/main/jniLibs
 /dist
+# Las firmas nunca van en el proyecto; esto es por si alguna termina acá.
+*.jks
+*.keystore
+firma.properties

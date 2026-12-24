@@ -6,6 +6,26 @@ plugins {
 //   gradle assembleDebug -Pabis=arm64-v8a
 def abis = (findProperty('abis') ?: 'arm64-v8a,armeabi-v7a,x86_64').split(',').toList()
 
+// Firma propia. Tiene que ser siempre la misma: Android solo deja instalar una versión
+// encima de otra si las dos están firmadas igual. Nunca se guarda en el proyecto.
+//  - En la PC la crea `compilar.bat crear-firma`, en la carpeta del usuario.
+//  - En GitHub llega por variables de entorno, desde los secretos del repositorio.
+def firma = System.getenv('ADAMPDF_FIRMA') ? file(System.getenv('ADAMPDF_FIRMA')) : null
+def firmaClave = System.getenv('ADAMPDF_FIRMA_CLAVE')
+if (firma == null) {
+    def carpeta = new File(System.getProperty('user.home'), 'AdamPDFreader-firma')
+    def datos = new File(carpeta, 'firma.properties')
+    if (datos.exists()) {
+        def propiedades = new Properties()
+        datos.withInputStream { propiedades.load(it) }
+        firma = new File(carpeta, 'firma.jks')
+        firmaClave = propiedades.getProperty('clave')
+    }
+}
+if (firma != null && !(firma.exists() && firmaClave)) {
+    throw new GradleException("La firma de Android está incompleta: falta ${firma} o su contraseña.")
+}
+
 android {
     namespace = 'com.adamtools.pdfreader'
     compileSdk = 36
@@ -15,16 +35,26 @@ android {
         applicationId = 'com.adamtools.pdfreader'
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = '0.2.1'
+        versionCode = 5
+        versionName = '0.3.0'
+    }
+
+    signingConfigs {
+        if (firma != null) {
+            propia {
+                storeFile = firma
+                storePassword = firmaClave
+                keyAlias = 'adampdfreader'
+                keyPassword = firmaClave
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled = false
-            // Firmado con la clave de depuración para poder instalarlo directamente.
-            // Antes de publicarlo en una tienda hay que usar una clave propia.
-            signingConfig = signingConfigs.debug
+            // Sin firma propia se usa la de prueba: se puede instalar, pero no actualizar.
+            signingConfig = firma != null ? signingConfigs.propia : signingConfigs.debug
         }
     }
 

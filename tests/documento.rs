@@ -1,10 +1,12 @@
 //! Pruebas de punta a punta del motor, con PDF reales chicos (ver `tests/pdf`).
 
-use adam_pdf_reader::pdf::highlight::Highlight;
-use adam_pdf_reader::pdf::render::{Job, JobKind, render};
-use adam_pdf_reader::pdf::text::PageText;
-use adam_pdf_reader::pdf::{Document, LinkTarget, OpenError};
-use adam_pdf_reader::search::Search;
+use adam_pdf_reader::model::pdf::annotations::{Annotation, Changes, Kind};
+use adam_pdf_reader::model::pdf::form::{Field, FieldKind, OFF};
+use adam_pdf_reader::model::pdf::render::{Job, JobKind, render};
+use adam_pdf_reader::model::pdf::text::PageText;
+use adam_pdf_reader::model::pdf::{Document, LinkTarget, OpenError};
+use adam_pdf_reader::model::print::printable;
+use adam_pdf_reader::model::search::Search;
 use std::sync::Arc;
 
 fn open(name: &str, password: &str) -> Result<Document, OpenError> {
@@ -114,12 +116,19 @@ fn highlighted(name: &str, password: &str) -> (Document, Document) {
     let mut search = Search::default();
     search.set_query("función de transferencia", 0);
     search.add_page(0, &text.chars);
-    let highlight = Highlight {
+    let highlight = Annotation {
         page: 0,
+        kind: Kind::Highlight,
+        text: String::new(),
         rects: text.highlight_rects(search.matches[&0][0].clone()),
         color: [255, 226, 77],
     };
-    let bytes = doc.with_changes(&[highlight], &[], &[]).unwrap();
+    let bytes = doc
+        .with_changes(&Changes {
+            added: &[highlight],
+            ..Changes::default()
+        })
+        .unwrap();
     // La actualización es incremental: el original queda intacto al principio.
     let original = std::fs::read(format!("{}/tests/pdf/{name}", env!("CARGO_MANIFEST_DIR")));
     assert!(bytes.starts_with(&original.unwrap()));
@@ -146,17 +155,20 @@ fn resalta_y_quita() {
         let marks = new.marks(0);
         assert_eq!(marks.len(), 1, "{name}");
         let text = PageText::extract(&new, 0);
-        let [x0, y0, x1, y1] = marks[0].rects[0];
+        let [x0, y0, x1, y1] = marks[0].annotation.rects[0];
         let middle = text.word_at((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         assert!(
             middle.is_some(),
             "{name}: el resaltado no cae sobre el texto"
         );
-        assert_eq!(marks[0].color, [255, 226, 77]);
+        assert_eq!(marks[0].annotation.color, [255, 226, 77]);
 
         // Se puede volver a guardar encima, y quitar.
         let bytes = new
-            .with_changes(&[], &[(0, marks[0].clone())], &[])
+            .with_changes(&Changes {
+                removed: &[(0, marks[0].clone())],
+                ..Changes::default()
+            })
             .unwrap();
         let clean = new.reopen(bytes).unwrap();
         assert!(clean.marks(0).is_empty(), "{name}");
@@ -164,24 +176,25 @@ fn resalta_y_quita() {
 
         // Deshacer: vuelve exactamente el mismo.
         let bytes = clean
-            .with_changes(&[], &[], &[(0, marks[0].clone())])
+            .with_changes(&Changes {
+                restored: &[(0, marks[0].clone())],
+                ..Changes::default()
+            })
             .unwrap();
         let back = clean.reopen(bytes).unwrap().marks(0);
         assert_eq!(back.len(), 1, "{name}");
-        assert_eq!((back[0].id, &back[0].rects), (marks[0].id, &marks[0].rects));
-        let same = Highlight {
-            page: 0,
-            rects: marks[0].rects.clone(),
-            color: marks[0].color,
-        };
-        assert!(back[0].matches(&same), "{name}");
+        assert_eq!(
+            (back[0].id, &back[0].annotation),
+            (marks[0].id, &marks[0].annotation)
+        );
+        assert!(back[0].matches(&marks[0].annotation), "{name}");
     }
 }
 
 #[test]
 fn el_resaltado_se_dibuja_debajo_del_texto() {
     let (_, new) = highlighted("basico.pdf", "");
-    let [x0, y0, x1, y1] = new.marks(0)[0].rects[0];
+    let [x0, y0, x1, y1] = new.marks(0)[0].annotation.rects[0];
     let (w, h) = new.sizes[0];
     let size = ((w * 2.0) as u16, (h * 2.0) as u16);
     let job = Job::new(JobKind::Page, 0, size, 2.0, 0, false);
@@ -199,4 +212,207 @@ fn el_resaltado_se_dibuja_debajo_del_texto() {
         yellow > 1000 && dark > 100,
         "amarillo {yellow}, letras {dark}"
     );
+}
+
+/// Un campo por su nombre; de los grupos de opciones, el que tiene ese valor.
+fn field<'a>(doc: &'a Document, name: &str, on: Option<&str>) -> &'a Field {
+    doc.fields
+        .iter()
+        .find(|f| {
+            f.name == name
+                && on.is_none_or(|v| matches!(&f.kind, FieldKind::Check { on, .. } if on == v))
+        })
+        .unwrap_or_else(|| panic!("falta el campo {name}"))
+}
+
+fn fill(doc: &Document, name: &str, value: &str) -> Document {
+    let bytes = doc.with_field(field(doc, name, None).group, value).unwrap();
+    doc.reopen(bytes).unwrap()
+}
+
+/// Cuántos píxeles oscuros hay dentro de un campo.
+fn ink(doc: &Document, field: &Field) -> usize {
+    let (w, h) = doc.sizes[field.page];
+    let size = ((w * 2.0) as u16, (h * 2.0) as u16);
+    let job = Job::new(JobKind::Page, field.page, size, 2.0, 0, false);
+    let image = render(doc, &hayro::RenderCache::new(), &job, &[]);
+    let [x0, y0, x1, y1] = field.rect.map(|c| (c * 2.0) as usize);
+    let inside = (y0 + 4..y1 - 4).flat_map(|y| (x0 + 4..x1 - 4).map(move |x| (x, y)));
+    inside.filter(|&p| image[p].r() < 110).count()
+}
+
+#[test]
+fn lee_los_campos_del_formulario() {
+    let doc = open("formulario.pdf", "").unwrap();
+    assert_eq!(doc.fields.len(), 12);
+    let name = field(&doc, "Nombre completo", None);
+    assert_eq!((name.page, name.read_only), (0, false));
+    assert!(field(&doc, "fijo", None).read_only);
+    let dni = &field(&doc, "dni", None).kind;
+    assert!(
+        matches!(
+            dni,
+            FieldKind::Text {
+                comb: true,
+                max_len: Some(8),
+                ..
+            }
+        ),
+        "{dni:?}"
+    );
+    let notes = &field(&doc, "notas", None).kind;
+    assert!(matches!(
+        notes,
+        FieldKind::Text {
+            multiline: true,
+            ..
+        }
+    ));
+    let province = field(&doc, "provincia", None);
+    assert_eq!(province.value, "SF");
+    let FieldKind::Choice { options, list, .. } = &province.kind else {
+        panic!("{province:?}");
+    };
+    assert_eq!(options[0], ("CB".into(), "Córdoba".into()));
+    assert!(!list);
+}
+
+#[test]
+fn completa_el_formulario() {
+    let doc = open("formulario.pdf", "").unwrap();
+    let original = doc.pdf.data().as_ref().to_vec();
+    let long = "Primera línea con ñ y tildes, bastante larga para que se corte sola.\nSegunda.";
+    let mut new = doc;
+    for (name, value) in [
+        ("Nombre completo", "Adán Núñez €"),
+        ("dni", "12345678"),
+        ("notas", long),
+        ("provincia", "MZ"),
+        ("materia", "Física"),
+        ("ciudad", "Río Cuarto"),
+    ] {
+        let before = ink(&new, field(&new, name, None));
+        new = fill(&new, name, value);
+        let after = field(&new, name, None);
+        assert_eq!(after.value, value);
+        if name != "provincia" && name != "materia" {
+            assert!(ink(&new, after) > before + 20, "{name}: no se dibujó");
+        }
+    }
+    // El mismo campo aparece en las dos páginas, y cambia en las dos.
+    let copies: Vec<_> = new
+        .fields
+        .iter()
+        .filter(|f| f.name == "Nombre completo")
+        .collect();
+    assert_eq!(copies.len(), 2);
+    for copy in copies {
+        assert_eq!(copy.value, "Adán Núñez €");
+        assert!(ink(&new, copy) > 100);
+    }
+
+    // Casilla: marcar y desmarcar.
+    let on = match &field(&new, "acepto", None).kind {
+        FieldKind::Check { on, radio: false } => on.clone(),
+        other => panic!("{other:?}"),
+    };
+    let empty = ink(&new, field(&new, "acepto", None));
+    new = fill(&new, "acepto", &on);
+    assert!(field(&new, "acepto", None).is_checked());
+    assert!(ink(&new, field(&new, "acepto", None)) > empty);
+    new = fill(&new, "acepto", OFF);
+    assert!(!field(&new, "acepto", None).is_checked());
+    new = fill(&new, "acepto", &on);
+
+    // Opciones: al marcar una se desmarca la otra.
+    for chosen in ["tarde", "noche"] {
+        new = fill(&new, "turno", chosen);
+        for value in ["manana", "tarde", "noche"] {
+            let checked = field(&new, "turno", Some(value)).is_checked();
+            assert_eq!(checked, value == chosen, "{value}");
+        }
+    }
+
+    let bytes = new.pdf.data().as_ref();
+    assert!(bytes.starts_with(&original));
+    if let Ok(dir) = std::env::var("GUARDAR_PRUEBAS") {
+        std::fs::write(format!("{dir}/formulario.pdf"), bytes).unwrap();
+    }
+}
+
+#[test]
+fn anota_de_todas_las_formas() {
+    for (name, password) in [
+        ("basico.pdf", ""),
+        ("girado.pdf", ""),
+        ("comprimido.pdf", ""),
+    ] {
+        let doc = open(name, password).unwrap();
+        let text = PageText::extract(&doc, 0);
+        let line = text.highlight_rects(0..12);
+        let mut added: Vec<Annotation> = [Kind::Highlight, Kind::Underline, Kind::StrikeOut]
+            .into_iter()
+            .map(|kind| Annotation {
+                page: 0,
+                kind,
+                rects: line.clone(),
+                color: kind.color(3),
+                text: "Un comentario".into(),
+            })
+            .collect();
+        let mut note = Annotation::note(&doc, 0, (300.0, 200.0), 0);
+        note.text = "Nota con ñ, 你好\ny otro renglón (con paréntesis)".into();
+        added.push(note);
+        let bytes = doc
+            .with_changes(&Changes {
+                added: &added,
+                ..Changes::default()
+            })
+            .unwrap();
+        if let Ok(dir) = std::env::var("GUARDAR_PRUEBAS") {
+            std::fs::write(format!("{dir}/anotado-{name}"), &**bytes).unwrap();
+        }
+        let new = doc.reopen(bytes).unwrap();
+        let marks = new.marks(0);
+        assert_eq!(marks.len(), 4, "{name}");
+        for (mark, original) in marks.iter().zip(&added) {
+            assert!(mark.matches(original), "{name}: {mark:?}");
+            assert!(mark.has_appearance);
+        }
+
+        // Cambiar el texto de una que ya está en el PDF.
+        let bytes = new
+            .with_changes(&Changes {
+                texts: &[(marks[3].clone(), "Otro".into())],
+                ..Changes::default()
+            })
+            .unwrap();
+        let again = new.reopen(bytes).unwrap().marks(0);
+        assert_eq!(again.len(), 4);
+        assert_eq!(again[3].annotation.text, "Otro");
+        assert_eq!(again[0].annotation, marks[0].annotation);
+    }
+    // En un PDF protegido se puede marcar, pero no escribir textos.
+    let doc = open("con-clave.pdf", "clave").unwrap();
+    assert!(doc.is_encrypted());
+    let mut annotation = Annotation::note(&doc, 0, (100.0, 100.0), 0);
+    let changes = |a: &Annotation| {
+        doc.with_changes(&Changes {
+            added: std::slice::from_ref(a),
+            ..Changes::default()
+        })
+    };
+    assert!(changes(&annotation).is_ok());
+    annotation.text = "x".into();
+    assert!(changes(&annotation).is_err());
+}
+
+#[test]
+fn imprime_los_protegidos_como_imagenes() {
+    let doc = open("con-clave.pdf", "clave").unwrap();
+    let copy = Document::open(Arc::new(printable(&doc)), "", "copia".into()).unwrap();
+    assert!(!copy.is_encrypted());
+    assert_eq!(copy.sizes, doc.sizes);
+    let same = open("basico.pdf", "").unwrap();
+    assert_eq!(printable(&same), same.pdf.data().as_ref());
 }

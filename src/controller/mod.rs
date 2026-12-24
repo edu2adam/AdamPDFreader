@@ -1,0 +1,656 @@
+//! Controlador: recibe lo que hizo el usuario o avisó el sistema y cambia el modelo.
+//!
+//! En cada cuadro ([`App::ui`]) pasa siempre lo mismo:
+//!
+//! 1. se incorporan los avisos del sistema y lo que terminaron los hilos de fondo;
+//! 2. el teclado ([`shortcuts`]) genera órdenes y se ejecutan;
+//! 3. la vista dibuja el modelo, sin cambiarlo, y junta las órdenes de los botones;
+//! 4. esas órdenes se ejecutan ([`App::execute`]) y se ven en el cuadro siguiente.
+
+mod command;
+mod files;
+mod shortcuts;
+
+use crate::model::file::Source;
+use crate::model::pdf::LinkTarget;
+use crate::model::pdf::annotations::{Annotation, Kind};
+use crate::model::pdf::form::FieldKind;
+use crate::model::preferences::Preferences;
+use crate::model::print::PrintDialog;
+use crate::model::{Leave, Model, NoteEditor, Tool};
+use crate::platform::{self, IS_MOBILE, PlatformEvent, TextPurpose};
+use crate::view::{Shown, View};
+pub use command::{Command, Commands};
+use eframe::egui;
+use files::Opener;
+use hayro::hayro_syntax::object::ObjectIdentifier;
+use std::path::PathBuf;
+
+pub struct App {
+    model: Model,
+    view: View,
+    opener: Opener,
+    /// El usuario ya decidió qué hacer con los cambios: se puede cerrar.
+    allow_close: bool,
+    /// Si la ventana ya estaba en pantalla completa antes de presentar.
+    was_fullscreen: bool,
+    /// Campo cuyo texto se le pidió al sistema (Android).
+    asked_field: Option<ObjectIdentifier>,
+    /// Último paso dado con la rueda durante una presentación.
+    last_wheel: f64,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+        let ctx = &cc.egui_ctx;
+        platform::register_context(ctx);
+        // Ctrl +/- se usa para el zoom del documento, no de la interfaz.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        View::set_style(ctx);
+
+        let stored = |key: &str| cc.storage.and_then(|s| s.get_string(key));
+        let preferences = Preferences::load(stored, !IS_MOBILE);
+        View::set_theme(ctx, preferences.theme);
+        let tool = if IS_MOBILE { Tool::Hand } else { Tool::Select };
+
+        let mut app = Self {
+            model: Model::new(preferences, tool),
+            view: View::default(),
+            opener: Opener::default(),
+            allow_close: false,
+            was_fullscreen: false,
+            asked_field: None,
+            last_wheel: 0.0,
+        };
+        if let Some(path) = initial {
+            app.open_path(ctx, &path);
+        }
+        app
+    }
+
+    // --- Avisos --------------------------------------------------------------------------
+
+    fn handle_events(&mut self, ctx: &egui::Context) {
+        while let Some(opened) = self.opener.finished() {
+            self.finish_open(ctx, opened);
+        }
+        for event in platform::drain_events() {
+            self.handle_platform_event(ctx, event);
+        }
+        // Hasta Android 12, Volver llega como una tecla y no como `PlatformEvent::Back`.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
+            self.back(ctx);
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let Some(path) = dropped {
+            self.open_path(ctx, &path);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            // Que no se pierda lo que se estaba escribiendo en un formulario.
+            self.finish_field(ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.model.is_modified()
+            && !self.allow_close
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.stop_presenting(ctx);
+            self.model.leaving = Some(Leave::Close);
+        }
+    }
+
+    fn handle_platform_event(&mut self, ctx: &egui::Context, event: PlatformEvent) {
+        match event {
+            PlatformEvent::OpenFile { path, name } => {
+                self.model.password = None;
+                self.request_open(ctx, Source::new(path, name));
+            }
+            PlatformEvent::Text { purpose, value } => match purpose {
+                TextPurpose::Search => {
+                    if let Some(document) = &mut self.model.document {
+                        document.search.input = value;
+                        document.start_search();
+                    }
+                }
+                TextPurpose::Password => self.try_password(ctx, value),
+                TextPurpose::Page => self.execute(ctx, Command::GoToPageText(value)),
+                TextPurpose::Note => {
+                    self.execute(ctx, Command::TypeNote(value));
+                    self.execute(ctx, Command::SubmitNote);
+                }
+                TextPurpose::Field | TextPurpose::LongField => {
+                    if let Some(widget) = self.asked_field.take()
+                        && let Some(document) = &self.model.document
+                        && let Some(field) = document.field(widget)
+                    {
+                        let group = field.group;
+                        self.execute(ctx, Command::Fill(group, value));
+                    }
+                }
+            },
+            PlatformEvent::Back => self.back(ctx),
+            PlatformEvent::Saved => {
+                if let Some(document) = &mut self.model.document {
+                    document.mark_saved();
+                }
+                self.notify(ctx, "Copia guardada");
+                self.leave(ctx);
+            }
+            PlatformEvent::Printers(printers) => {
+                if let Some(dialog) = &mut self.model.print {
+                    dialog.printer = printers.first().cloned().unwrap_or_default();
+                    dialog.printers = Some(printers);
+                }
+            }
+            PlatformEvent::Printing => self.notify(ctx, "Imprimiendo…"),
+            PlatformEvent::Printed(Ok(())) => self.notify(ctx, "Enviado a la impresora"),
+            PlatformEvent::Printed(Err(message)) => {
+                self.model.error = Some(("No se pudo imprimir", message));
+            }
+            PlatformEvent::Error(message) => {
+                self.model.error = Some(("Hubo un problema", message));
+            }
+        }
+    }
+
+    /// Volver: cierra lo último que se abrió y, si no hay nada, sale de la aplicación
+    /// sin cerrar el documento.
+    fn back(&mut self, ctx: &egui::Context) {
+        let model = &mut self.model;
+        if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
+        } else if model.error.is_some() {
+            model.error = None;
+        } else if model.show_about {
+            model.show_about = false;
+        } else if model.leaving.is_some() {
+            model.leaving = None;
+        } else if model.password.is_some() {
+            model.password = None;
+        } else if model.print.is_some() {
+            model.print = None;
+        } else if !IS_MOBILE && model.note.is_some() {
+            // En Android la nota se escribe en un diálogo del sistema.
+            model.note = None;
+        } else if model.presenting {
+            self.execute(ctx, Command::StopPresenting);
+        } else if model.search_open {
+            self.execute(ctx, Command::CloseSearch);
+        } else if IS_MOBILE && model.preferences.sidebar && model.document.is_some() {
+            model.preferences.sidebar = false;
+        } else {
+            platform::send_to_background();
+        }
+    }
+
+    fn notify(&mut self, ctx: &egui::Context, text: impl Into<String>) {
+        self.model.notice = Some((text.into(), ctx.input(|i| i.time) + 3.5));
+    }
+
+    // --- Órdenes -------------------------------------------------------------------------
+
+    fn execute_all(&mut self, ctx: &egui::Context, mut commands: Commands) {
+        commands.fields_first();
+        for command in commands {
+            self.execute(ctx, command);
+        }
+    }
+
+    fn execute(&mut self, ctx: &egui::Context, command: Command) {
+        match command {
+            Command::PickFile => self.pick_file(ctx),
+            Command::Save => {
+                self.save(ctx, false);
+            }
+            Command::SaveAs => {
+                self.save(ctx, true);
+            }
+            Command::Print => self.start_printing(ctx),
+            Command::SubmitPrint => self.print(ctx),
+            Command::AddNote(page, x, y) => {
+                let color = self.model.preferences.color;
+                if let Some(document) = &self.model.document {
+                    if document.doc.is_encrypted() {
+                        // Mejor avisar antes de que escriba la nota.
+                        let message = "Este PDF está protegido: se puede resaltar, subrayar y \
+                                       tachar, pero no escribir notas.";
+                        self.model.error = Some(("No se pudo modificar", message.into()));
+                    } else {
+                        let note = Annotation::note(&document.doc, page, (x, y), color);
+                        self.edit_note(note, true);
+                    }
+                }
+            }
+            Command::EditNote(page, x, y) => {
+                let document = self.model.document.as_ref();
+                let found = document.and_then(|d| d.annotation_at(page, x, y)).cloned();
+                if let Some(annotation) = found {
+                    self.edit_note(annotation, false);
+                }
+            }
+            Command::AskField(widget) => self.ask_field(widget),
+            Command::SubmitPassword => {
+                if let Some(prompt) = &self.model.password {
+                    let password = prompt.input.clone();
+                    self.try_password(ctx, password);
+                }
+            }
+            Command::LeaveSaving => {
+                if self.save(ctx, false) {
+                    self.leave(ctx);
+                }
+            }
+            Command::LeaveDiscarding => self.leave(ctx),
+            Command::StartPresenting => self.start_presenting(ctx),
+            Command::StopPresenting => {
+                self.stop_presenting(ctx);
+                if let Some(document) = &mut self.model.document {
+                    document.go_to_page(document.navigation.current_page);
+                }
+            }
+            Command::SetTheme(theme) => {
+                self.model.preferences.theme = theme;
+                View::set_theme(ctx, theme);
+            }
+            Command::ToggleFullscreen => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            }
+            Command::AskText(purpose) => self.ask_text(purpose),
+            command => {
+                if let Some(command) = self.execute_on_model(command) {
+                    self.execute_on_document(ctx, command);
+                }
+            }
+        }
+    }
+
+    /// Órdenes que solo cambian el estado general. Devuelve las que no son de esta clase.
+    fn execute_on_model(&mut self, command: Command) -> Option<Command> {
+        let model = &mut self.model;
+        match command {
+            Command::TypePassword(text) => {
+                if let Some(prompt) = &mut model.password {
+                    prompt.input = text;
+                }
+            }
+            Command::CancelPassword => model.password = None,
+            Command::ChangePrint(dialog) => model.print = Some(dialog),
+            Command::CancelPrint => model.print = None,
+            Command::TypeNote(text) => {
+                if let Some(note) = &mut model.note {
+                    note.text = text;
+                }
+            }
+            Command::CancelNote => model.note = None,
+            Command::SetMark(kind) => {
+                model.preferences.mark = kind;
+                // Si se la elige es para usarla.
+                model.tool = Tool::Mark;
+            }
+            Command::CancelLeaving => model.leaving = None,
+            Command::DismissError => model.error = None,
+            Command::ShowAbout(show) => model.show_about = show,
+            Command::SetTool(tool) => model.tool = tool,
+            Command::SetColor(color) => model.preferences.color = color,
+            Command::SetInvert(invert) => model.invert = invert,
+            Command::SetSidebar(show) => model.preferences.sidebar = show,
+            Command::SetSidebarTab(tab) => model.sidebar_tab = tab,
+            command => return Some(command),
+        }
+        None
+    }
+
+    /// Órdenes sobre el documento abierto; sin documento no hacen nada.
+    fn execute_on_document(&mut self, ctx: &egui::Context, command: Command) {
+        let model = &mut self.model;
+        let Some(document) = &mut model.document else {
+            return;
+        };
+        let color = model.preferences.color;
+        let last = document.doc.page_count() - 1;
+        let current = document.navigation.current_page;
+        match command {
+            // Al presentar no hay desplazamiento: se cambia de página y nada más.
+            Command::GoToPage(page) if model.presenting => {
+                document.navigation.current_page = page.min(last);
+            }
+            Command::GoToPage(page) => document.go_to_page(page),
+            Command::GoToPageText(text) => {
+                if let Ok(n) = text.trim().parse::<usize>() {
+                    document.go_to_page(n.saturating_sub(1));
+                }
+            }
+            Command::GoTo(dest) => document.go_to(dest),
+            Command::FollowLink(link) => match link {
+                LinkTarget::Url(url) => {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+                LinkTarget::Internal(dest) if model.presenting => {
+                    document.navigation.current_page = dest.page.min(last);
+                }
+                LinkTarget::Internal(dest) => document.go_to(dest),
+            },
+            Command::NextSlide => document.navigation.current_page = (current + 1).min(last),
+            Command::PreviousSlide => {
+                document.navigation.current_page = current.saturating_sub(1);
+            }
+            Command::ScrollBy(delta) => document.navigation.scroll_by(delta),
+            Command::ScrollScreen(forward) => document.navigation.scroll_screen(forward),
+            Command::SetZoom(zoom) => document.navigation.set_zoom(zoom),
+            Command::ZoomStep(closer) => document.navigation.zoom_step(closer),
+            Command::ZoomAt(factor, focus) => document.navigation.zoom_at(factor, focus),
+            Command::SetFit(fit) => document.navigation.fit = fit,
+            Command::Rotate(turns) => document.navigation.rotate(turns),
+
+            Command::OpenSearch => {
+                model.search_open = true;
+                self.view.focus_search = true;
+            }
+            Command::CloseSearch => {
+                model.search_open = false;
+                self.view.focus_search = false;
+                document.clear_search();
+            }
+            Command::TypeSearch(text) => document.search.input = text,
+            Command::SubmitSearch(forward) => {
+                if !document.start_search() {
+                    document.search_step(forward);
+                }
+            }
+            Command::SearchStep(forward) => document.search_step(forward),
+            Command::Escape if model.search_open => {
+                model.search_open = false;
+                document.clear_search();
+            }
+            Command::Escape => document.selection = None,
+
+            Command::Select(selection) => document.selection = selection,
+            Command::CopySelection => {
+                if let Some(text) = document.selected_text() {
+                    platform::copy_text(ctx, text);
+                }
+            }
+            Command::ToggleMarker => {
+                let on = model.tool == Tool::Mark;
+                let kind = model.preferences.mark;
+                // Si ya había texto seleccionado, se marca eso y la herramienta no cambia.
+                if !on && kind != Kind::Note && document.selection.is_some() {
+                    document.mark_selection(kind, color);
+                } else {
+                    model.tool = match on {
+                        false => Tool::Mark,
+                        true if IS_MOBILE => Tool::Hand,
+                        true => Tool::Select,
+                    };
+                }
+            }
+            Command::MarkSelection(kind) => document.mark_selection(kind, color),
+            Command::AddAnnotation(annotation) => document.annotate(vec![annotation]),
+            Command::RemoveAnnotation(page, x, y) => document.remove_annotation_at(page, x, y),
+            Command::SubmitNote => {
+                if let Some(note) = model.note.take() {
+                    let text = note.text.trim_end().to_owned();
+                    if !note.is_new {
+                        document.rewrite(&note.annotation, text);
+                    } else if !text.is_empty() {
+                        document.annotate(vec![Annotation {
+                            text,
+                            ..note.annotation
+                        }]);
+                    }
+                }
+            }
+            Command::Fill(group, value) => document.fill(group, value),
+            Command::ShowField(widget) => {
+                let page = document.field(widget).map(|f| f.page);
+                if let Some(page) = page.filter(|&p| !document.navigation.is_shown(p)) {
+                    document.go_to_page(page);
+                }
+            }
+            Command::Undo => document.undo(),
+            Command::Redo => document.redo(),
+            // Ya se ejecutaron antes. Se nombran una por una para que, al agregar una orden
+            // nueva, el compilador avise si falta decidir qué hace.
+            Command::PickFile
+            | Command::Save
+            | Command::SaveAs
+            | Command::Print
+            | Command::ChangePrint(_)
+            | Command::SubmitPrint
+            | Command::CancelPrint
+            | Command::AddNote(..)
+            | Command::EditNote(..)
+            | Command::TypeNote(_)
+            | Command::CancelNote
+            | Command::AskField(_)
+            | Command::SetMark(_)
+            | Command::TypePassword(_)
+            | Command::SubmitPassword
+            | Command::CancelPassword
+            | Command::LeaveSaving
+            | Command::LeaveDiscarding
+            | Command::CancelLeaving
+            | Command::StartPresenting
+            | Command::StopPresenting
+            | Command::SetTool(_)
+            | Command::SetColor(_)
+            | Command::SetTheme(_)
+            | Command::SetInvert(_)
+            | Command::SetSidebar(_)
+            | Command::SetSidebarTab(_)
+            | Command::ToggleFullscreen
+            | Command::ShowAbout(_)
+            | Command::DismissError
+            | Command::AskText(_) => {}
+        }
+        if let Some(e) = document.error.take() {
+            model.error = Some(("No se pudo modificar", e));
+        }
+    }
+
+    /// Abre el teclado del sistema; la respuesta llega como `PlatformEvent::Text`.
+    fn ask_text(&self, purpose: TextPurpose) {
+        let document = self.model.document.as_ref();
+        let (title, initial) = match purpose {
+            TextPurpose::Search => ("Buscar", document.map_or("", |d| &d.search.input)),
+            TextPurpose::Password => ("Contraseña del PDF", ""),
+            TextPurpose::Page => ("Ir a la página", ""),
+            // Estos tienen su propio pedido, porque hace falta saber de cuál se trata.
+            TextPurpose::Note | TextPurpose::Field | TextPurpose::LongField => return,
+        };
+        platform::ask_text(purpose, title, initial);
+    }
+
+    /// Abre una nota para escribirla.
+    fn edit_note(&mut self, annotation: Annotation, is_new: bool) {
+        if IS_MOBILE {
+            platform::ask_text(TextPurpose::Note, "Nota", &annotation.text);
+        }
+        self.model.note = Some(NoteEditor {
+            text: annotation.text.clone(),
+            annotation,
+            is_new,
+        });
+    }
+
+    fn ask_field(&mut self, widget: ObjectIdentifier) {
+        let document = self.model.document.as_ref();
+        let Some(field) = document.and_then(|d| d.field(widget)) else {
+            return;
+        };
+        self.asked_field = Some(widget);
+        let purpose = if matches!(
+            field.kind,
+            FieldKind::Text {
+                multiline: true,
+                ..
+            }
+        ) {
+            TextPurpose::LongField
+        } else {
+            TextPurpose::Field
+        };
+        let title = if field.name.is_empty() {
+            "Completar"
+        } else {
+            &field.name
+        };
+        platform::ask_text(purpose, title, &field.value);
+    }
+
+    /// Aplica ya mismo lo que se estaba escribiendo en un campo.
+    fn finish_field(&mut self, ctx: &egui::Context) {
+        let mut out = Commands::default();
+        if let Some(document) = &self.model.document {
+            self.view.finish_field(document, &mut out);
+        }
+        self.execute_all(ctx, out);
+    }
+
+    // --- Imprimir ------------------------------------------------------------------------
+
+    fn start_printing(&mut self, ctx: &egui::Context) {
+        if self.model.document.is_none() {
+            return;
+        }
+        if platform::OWN_PRINT_DIALOG {
+            self.model.print = Some(PrintDialog::default());
+            platform::find_printers(ctx);
+        } else {
+            self.print(ctx);
+        }
+    }
+
+    fn print(&mut self, ctx: &egui::Context) {
+        let Some(document) = &mut self.model.document else {
+            return;
+        };
+        let mut settings = None;
+        if let Some(dialog) = &self.model.print {
+            let current = document.navigation.current_page;
+            settings = dialog.settings(current, document.doc.page_count());
+            if settings.is_none() {
+                return;
+            }
+        }
+        self.model.print = None;
+        // Se imprime lo que se ve: también lo que todavía no se guardó en el disco.
+        if let Err(e) = document.commit() {
+            self.model.error = Some(("No se pudo imprimir", e));
+            return;
+        }
+        let (doc, name) = (document.doc.clone(), document.name.clone());
+        if platform::OWN_PRINT_DIALOG {
+            self.notify(ctx, "Imprimiendo…");
+        }
+        platform::print(ctx, doc, name, settings);
+    }
+
+    // --- Presentación --------------------------------------------------------------------
+
+    fn start_presenting(&mut self, ctx: &egui::Context) {
+        if let Some(document) = &mut self.model.document {
+            document.selection = None;
+            self.view.presentation_started(ctx.input(|i| i.time));
+            self.model.presenting = true;
+            self.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            platform::set_immersive(true);
+        }
+    }
+
+    fn stop_presenting(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.model.presenting) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.was_fullscreen));
+            platform::set_immersive(false);
+        }
+    }
+
+    // --- Un cuadro -----------------------------------------------------------------------
+
+    /// Incorpora lo que terminaron los hilos de fondo.
+    fn receive(&mut self, ctx: &egui::Context) {
+        if let Some(document) = &mut self.model.document {
+            self.view.textures.begin_frame(ctx, document.take_images());
+            document.receive_texts();
+        }
+        if let Some((_, until)) = &self.model.notice
+            && ctx.input(|i| i.time) >= *until
+        {
+            self.model.notice = None;
+        }
+    }
+
+    /// Dibuja la ventana normal: barras, panel lateral y páginas.
+    fn draw(&mut self, ui: &mut egui::Ui, out: &mut Commands) {
+        self.view.bars(ui, &self.model, out);
+        // Recién ahora se sabe cuánto lugar queda para las páginas.
+        let (room, now) = (ui.available_rect_before_wrap().size(), ui.input(|i| i.time));
+        if let Some(document) = &mut self.model.document {
+            document.arrange(room, now);
+        }
+        let shown = self.view.center(ui, &self.model, out);
+        if let (Some(document), Some(shown)) = (&mut self.model.document, shown) {
+            let Shown {
+                offset,
+                current_page,
+                pages,
+            } = shown;
+            document.navigation.shown(offset, current_page);
+            document.request_texts(pages);
+        }
+        self.view.dialogs(ui.ctx(), &self.model, out);
+        self.view.notice(ui.ctx(), &self.model);
+    }
+
+    /// Dibuja la presentación a pantalla completa.
+    fn draw_presentation(&mut self, ui: &mut egui::Ui, out: &mut Commands) {
+        self.view.presentation(ui, &self.model, out);
+        if let Some(document) = &mut self.model.document {
+            document.request_texts([document.navigation.current_page]);
+        }
+    }
+
+    /// Pide a los hilos los dibujos que faltaron en este cuadro.
+    fn request_images(&mut self, ctx: &egui::Context) {
+        if let Some(document) = &self.model.document {
+            document.request_images(self.view.textures.end_frame());
+            // Mientras se busca, la barra muestra el avance.
+            if document.search.pending_from.is_some() {
+                ctx.request_repaint_after_secs(0.1);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_events(&ctx);
+        self.receive(&ctx);
+
+        let keyboard = self.keyboard(&ctx);
+        self.execute_all(&ctx, keyboard);
+
+        let mut commands = Commands::default();
+        if self.model.presenting {
+            self.draw_presentation(ui, &mut commands);
+        } else {
+            self.draw(ui, &mut commands);
+        }
+        self.request_images(&ctx);
+
+        if !commands.is_empty() {
+            self.execute_all(&ctx, commands);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Preferencias que se recuerdan entre sesiones.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.model
+            .preferences
+            .store(|key, value| storage.set_string(key, value));
+    }
+}

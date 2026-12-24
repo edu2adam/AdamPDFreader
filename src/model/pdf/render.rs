@@ -4,7 +4,7 @@
 //! ([`RenderPool::set_wanted`]); lo que dejó de hacer falta se descarta sin dibujarse.
 
 use super::Document;
-use super::highlight::Highlight;
+use super::annotations::{Annotation, shapes};
 use eframe::egui;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
@@ -21,6 +21,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 const RENDERS_PER_CACHE: usize = 150;
 /// Hay PDF con formularios muy anidados; la pila por defecto (2 MB) puede quedar corta.
 const STACK_SIZE: usize = 16 * 1024 * 1024;
+
+/// Abre un hilo en el que se pueden dibujar páginas.
+pub fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(STACK_SIZE)
+        .spawn(work)
+        .expect("no se pudo crear el hilo de dibujo");
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JobKind {
@@ -46,12 +55,12 @@ pub struct Job {
     /// Giros de 90° en sentido horario pedidos por el usuario (0–3).
     pub rotation: u8,
     pub invert: bool,
-    /// Versión de los resaltados de la página; al cambiar, hay que volver a dibujar.
+    /// Versión de las anotaciones de la página; al cambiar, hay que volver a dibujar.
     pub revision: u32,
 }
 
-/// Resaltados por página que hay que pintar encima de lo que trae el PDF.
-pub type Overlays = Arc<Mutex<HashMap<usize, Vec<Highlight>>>>;
+/// Anotaciones por página que hay que pintar encima de lo que trae el PDF.
+pub type Overlays = Arc<Mutex<HashMap<usize, Vec<Annotation>>>>;
 
 impl Job {
     pub fn new(
@@ -137,11 +146,9 @@ impl RenderPool {
             let (doc, shared, sender, ctx) =
                 (doc.clone(), shared.clone(), sender.clone(), ctx.clone());
             let overlays = overlays.clone();
-            std::thread::Builder::new()
-                .name(format!("render-{i}"))
-                .stack_size(STACK_SIZE)
-                .spawn(move || worker(&doc, &overlays, &shared, &sender, &ctx))
-                .expect("no se pudo crear el hilo de dibujo");
+            spawn(&format!("render-{i}"), move || {
+                worker(&doc, &overlays, &shared, &sender, &ctx);
+            });
         }
         Self { shared, results }
     }
@@ -224,7 +231,7 @@ pub fn render<'a>(
     doc: &'a Document,
     cache: &RenderCache<'a>,
     job: &Job,
-    marks: &[Highlight],
+    marks: &[Annotation],
 ) -> egui::ColorImage {
     let page = &doc.pdf.pages()[job.page];
     let (x, y) = match job.kind {
@@ -259,7 +266,8 @@ pub fn render<'a>(
     let (width, height) = (usize::from(job.width), usize::from(job.height));
     let pixels = pixmap.data_as_u8_slice_mut();
     for mark in marks {
-        for &[x0, y0, x1, y1] in &mark.rects {
+        for shape in shapes(mark) {
+            let [x0, y0, x1, y1] = shape.rect;
             let r = from_page.transform_rect_bbox(Rect::new(
                 x0.into(),
                 y0.into(),
@@ -268,14 +276,20 @@ pub fn render<'a>(
             ));
             // La conversión a entero recorta lo que cae fuera de la imagen.
             let columns = (r.x0.round() as usize).min(width)..(r.x1.round() as usize).min(width);
-            for row in (r.y0.round() as usize).min(height)..(r.y1.round() as usize).min(height) {
+            // Las líneas finas no pueden desaparecer al alejar.
+            let bottom = r.y1.round().max(r.y0.round() + 1.0);
+            for row in (r.y0.round() as usize).min(height)..(bottom as usize).min(height) {
                 let start = row * width * 4;
                 for px in
                     pixels[start + columns.start * 4..start + columns.end * 4].chunks_exact_mut(4)
                 {
-                    // Multiplicar, como un marcador real: las letras siguen negras.
-                    for (c, m) in px.iter_mut().zip(mark.color) {
-                        *c = (u16::from(*c) * u16::from(m) / 255) as u8;
+                    for (c, m) in px.iter_mut().zip(shape.color) {
+                        *c = if shape.multiply {
+                            // Como un marcador real: las letras siguen negras.
+                            (u16::from(*c) * u16::from(m) / 255) as u8
+                        } else {
+                            m
+                        };
                     }
                 }
             }

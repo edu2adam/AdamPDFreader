@@ -7,7 +7,7 @@ use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::jint;
 use jni::{Env, EnvUnowned, JavaVM, jni_sig, jni_str};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use winit::platform::android::activity::AndroidApp;
 
 pub const IS_MOBILE: bool = true;
@@ -62,7 +62,7 @@ fn android_main(app: AndroidApp) {
             android_app: Some(app),
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(crate::app::App::new(cc, None)))),
+        Box::new(|cc| Ok(Box::new(crate::controller::App::new(cc, None)))),
     );
     if let Err(e) = result {
         log::error!("La interfaz terminó con error: {e}");
@@ -128,6 +128,45 @@ pub fn export_file(data: &[u8], name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// El diálogo lo pone Android.
+pub const OWN_PRINT_DIALOG: bool = false;
+
+pub fn find_printers(_ctx: &egui::Context) {}
+
+/// Le entrega el documento al servicio de impresión de Android, que muestra su diálogo.
+pub fn print(
+    _ctx: &egui::Context,
+    doc: Arc<crate::model::pdf::Document>,
+    name: String,
+    _settings: Option<crate::model::print::Settings>,
+) {
+    // En otro hilo: si está protegido hay que dibujar todas las páginas.
+    crate::model::pdf::render::spawn("imprimir", move || {
+        let dir = with_shared(|s| s.app.as_ref().and_then(AndroidApp::internal_data_path));
+        let Some(path) = dir.map(|d| d.join("para-imprimir.pdf")) else {
+            return;
+        };
+        if let Err(e) = std::fs::write(&path, crate::model::print::printable(&doc)) {
+            push_event(PlatformEvent::Error(format!(
+                "No se pudo preparar la impresión: {e}"
+            )));
+            return;
+        }
+        let path = path.to_string_lossy().into_owned();
+        call_activity(|env, activity| {
+            let path = env.new_string(&path)?;
+            let name = env.new_string(&name)?;
+            env.call_method(
+                activity,
+                jni_str!("printFile"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[JValue::Object(&path), JValue::Object(&name)],
+            )?;
+            Ok(())
+        });
+    });
+}
+
 /// Oculta o muestra las barras del sistema.
 pub fn set_immersive(on: bool) {
     call_activity(|env, activity| {
@@ -137,6 +176,17 @@ pub fn set_immersive(on: bool) {
             jni_sig!("(Z)V"),
             &[JValue::Bool(on)],
         )?;
+        Ok(())
+    });
+}
+
+/// Deja la aplicación en segundo plano, con el documento abierto.
+///
+/// Es lo que hace Volver, en lugar de cerrar la actividad: winit ignora el aviso de
+/// cierre, y la siguiente apertura encontraría un proceso trabado.
+pub fn send_to_background() {
+    call_activity(|env, activity| {
+        env.call_method(activity, jni_str!("sendToBackground"), jni_sig!("()V"), &[])?;
         Ok(())
     });
 }
@@ -216,7 +266,10 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeText<'l>(
         let purpose = match purpose {
             0 => TextPurpose::Search,
             1 => TextPurpose::Password,
-            _ => TextPurpose::Page,
+            2 => TextPurpose::Page,
+            3 => TextPurpose::Note,
+            4 => TextPurpose::Field,
+            _ => TextPurpose::LongField,
         };
         push_event(PlatformEvent::Text {
             purpose,
@@ -238,6 +291,14 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeError<'l>
         Ok(())
     })
     .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeBack<'l>(
+    _env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+) {
+    push_event(PlatformEvent::Back);
 }
 
 #[unsafe(no_mangle)]

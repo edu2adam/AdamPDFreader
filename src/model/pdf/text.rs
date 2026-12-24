@@ -1,6 +1,6 @@
 //! Extracción de texto con posiciones (para seleccionar, copiar y buscar).
 
-use super::highlight::Mark;
+use super::annotations::Mark;
 use super::{Document, Link};
 use eframe::egui;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};

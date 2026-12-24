@@ -10,6 +10,13 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.View;
@@ -20,6 +27,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -45,9 +53,12 @@ public class MainActivity extends NativeActivity {
     // Mismos valores que TextPurpose en src/platform/mod.rs.
     private static final int PURPOSE_PASSWORD = 1;
     private static final int PURPOSE_PAGE = 2;
+    private static final int PURPOSE_NOTE = 3;
+    private static final int PURPOSE_LONG_FIELD = 5;
 
     private static native void nativeOpenFile(String path, String name);
     private static native void nativeText(int purpose, String value);
+    private static native void nativeBack();
     private static native void nativeSaved();
     private static native void nativeError(String message);
     private static native void nativeInsets(int left, int top, int right, int bottom);
@@ -69,6 +80,10 @@ public class MainActivity extends NativeActivity {
             reportInsets(insets);
             return view.onApplyWindowInsets(insets);
         });
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, MainActivity::nativeBack);
+        }
         if (savedInstanceState == null) {
             handleIntent(getIntent());
         }
@@ -84,6 +99,24 @@ public class MainActivity extends NativeActivity {
             nativeInsets(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
         }
+    }
+
+    /**
+     * La parte en Rust no se entera de que la ventana se cierra, y super.onDestroy() la
+     * esperaría para siempre: la siguiente apertura quedaría con la pantalla en blanco.
+     * Por eso acá se termina el proceso, y la próxima vez arranca de cero.
+     */
+    @Override
+    protected void onDestroy() {
+        android.os.Process.killProcess(android.os.Process.myPid());
+        super.onDestroy();
+    }
+
+    /** Volver en Android 12 y anteriores, si la parte en Rust no recibió la tecla. */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        nativeBack();
     }
 
     @Override
@@ -213,6 +246,62 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /** Abre el diálogo de impresión de Android con un PDF ya preparado por Rust. */
+    public void printFile(String path, String name) {
+        runOnUiThread(() -> {
+            PrintManager manager = (PrintManager) getSystemService(PRINT_SERVICE);
+            if (manager == null) {
+                nativeError("Este dispositivo no puede imprimir.");
+                return;
+            }
+            manager.print(name, new PdfPrintAdapter(new File(path), name), null);
+        });
+    }
+
+    /** Entrega el archivo tal cual: ya es un PDF, y Android se ocupa de elegir páginas. */
+    private static class PdfPrintAdapter extends PrintDocumentAdapter {
+        private final File file;
+        private final String name;
+
+        PdfPrintAdapter(File file, String name) {
+            this.file = file;
+            this.name = name;
+        }
+
+        @Override
+        public void onLayout(PrintAttributes before, PrintAttributes now,
+                CancellationSignal cancel, LayoutResultCallback callback, Bundle extras) {
+            if (cancel.isCanceled()) {
+                callback.onLayoutCancelled();
+                return;
+            }
+            PrintDocumentInfo info = new PrintDocumentInfo.Builder(name)
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                    .build();
+            callback.onLayoutFinished(info, !now.equals(before));
+        }
+
+        @Override
+        public void onWrite(PageRange[] pages, ParcelFileDescriptor target,
+                CancellationSignal cancel, WriteResultCallback callback) {
+            new Thread(() -> {
+                try (InputStream in = new FileInputStream(file);
+                     OutputStream out = new FileOutputStream(target.getFileDescriptor())) {
+                    copy(in, out);
+                } catch (IOException e) {
+                    callback.onWriteFailed(e.getMessage());
+                    return;
+                }
+                callback.onWriteFinished(new PageRange[] {PageRange.ALL_PAGES});
+            }).start();
+        }
+
+        @Override
+        public void onFinish() {
+            file.delete();
+        }
+    }
+
     @SuppressWarnings("deprecation")
     public void setImmersive(boolean on) {
         runOnUiThread(() -> {
@@ -243,6 +332,10 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    public void sendToBackground() {
+        runOnUiThread(() -> moveTaskToBack(true));
+    }
+
     public void copyText(String text) {
         runOnUiThread(() -> {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
@@ -260,10 +353,22 @@ public class MainActivity extends NativeActivity {
                 return;
             }
             EditText input = new EditText(this);
-            input.setSingleLine(true);
+            boolean multiline = purpose == PURPOSE_NOTE || purpose == PURPOSE_LONG_FIELD;
+            if (!multiline) {
+                input.setSingleLine(true);
+            }
             input.setText(initial);
-            input.selectAll();
-            input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            if (multiline) {
+                input.setInputType(InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                input.setMinLines(3);
+                input.setMaxLines(8);
+                input.setSelection(input.length());
+            } else {
+                input.selectAll();
+                input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            }
             if (purpose == PURPOSE_PASSWORD) {
                 input.setInputType(InputType.TYPE_CLASS_TEXT
                         | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -282,11 +387,13 @@ public class MainActivity extends NativeActivity {
                             (d, w) -> nativeText(purpose, input.getText().toString()))
                     .setNegativeButton("Cancelar", null)
                     .create();
-            input.setOnEditorActionListener((view, action, event) -> {
-                nativeText(purpose, input.getText().toString());
-                dialog.dismiss();
-                return true;
-            });
+            if (!multiline) {
+                input.setOnEditorActionListener((view, action, event) -> {
+                    nativeText(purpose, input.getText().toString());
+                    dialog.dismiss();
+                    return true;
+                });
+            }
             if (dialog.getWindow() != null) {
                 dialog.getWindow().setSoftInputMode(
                         WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);

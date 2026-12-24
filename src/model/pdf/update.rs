@@ -1,157 +1,18 @@
-//! Resaltados: leerlos, agregarlos y quitarlos.
+//! Modificar un PDF sin reescribirlo.
 //!
-//! Se guardan como anotaciones `/Highlight` estándar mediante una "actualización
-//! incremental" (PDF 32000-1, 7.5.6): los bytes originales quedan intactos y al final se
-//! agregan los objetos nuevos. Así no se puede perder nada del documento.
+//! Se usa una "actualización incremental" (PDF 32000-1, 7.5.6): los bytes originales quedan
+//! intactos y al final se agregan los objetos nuevos. Así no se puede perder nada del
+//! documento.
 
 use super::Document;
-use hayro::hayro_interpret::util::TransformExt;
-use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
-use hayro::kurbo::{Affine, Point, Rect};
+use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::ops::Range;
-use std::sync::Arc;
 
-/// Colores que ofrece el programa: nombre y RGB.
-pub const COLORS: [(&str, [u8; 3]); 4] = [
-    ("Amarillo", [255, 226, 77]),
-    ("Verde", [142, 230, 130]),
-    ("Celeste", [130, 208, 255]),
-    ("Rosa", [255, 160, 200]),
-];
-
-/// Resaltado nuevo, todavía sin guardar.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Highlight {
-    pub page: usize,
-    /// Un rectángulo por renglón, en espacio de página.
-    pub rects: Vec<[f32; 4]>,
-    pub color: [u8; 3],
-}
-
-/// Resaltado que ya está en el PDF.
-#[derive(Clone, Debug)]
-pub struct Mark {
-    pub id: ObjectIdentifier,
-    popup: Option<ObjectIdentifier>,
-    pub rects: Vec<[f32; 4]>,
-    pub color: [u8; 3],
-    /// Trae su propio dibujo; si no, lo tiene que pintar la interfaz.
-    pub has_appearance: bool,
-}
-
-impl Mark {
-    /// ¿Es el resultado de haber guardado `highlight`? (Al guardar se redondea.)
-    pub fn matches(&self, highlight: &Highlight) -> bool {
-        self.color == highlight.color
-            && self.rects.len() == highlight.rects.len()
-            && self
-                .rects
-                .iter()
-                .flatten()
-                .zip(highlight.rects.iter().flatten())
-                .all(|(a, b)| (a - b).abs() < 0.05)
-    }
-}
-
-impl Document {
-    /// Resaltados guardados en una página.
-    pub fn marks(&self, page: usize) -> Vec<Mark> {
-        let Some(page) = self.pdf.pages().get(page) else {
-            return Vec::new();
-        };
-        let Some(annots) = page.raw().get::<Array<'_>>("Annots") else {
-            return Vec::new();
-        };
-        let to_page = page.initial_transform(true).to_kurbo();
-        annots
-            .iter::<Object<'_>>()
-            .filter_map(Object::into_dict)
-            .filter(|a| {
-                a.get::<Name<'_>>("Subtype")
-                    .is_some_and(|n| n.as_str() == "Highlight")
-            })
-            .filter_map(|a| {
-                let numbers = |key: &str| -> Vec<f64> {
-                    a.get::<Array<'_>>(key)
-                        .map(|v| {
-                            v.iter::<Object<'_>>()
-                                .filter_map(Object::into_f32)
-                                .map(f64::from)
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                let mut rects: Vec<[f32; 4]> = numbers("QuadPoints")
-                    .chunks_exact(8)
-                    .map(|q| bounds(q, to_page))
-                    .collect();
-                if rects.is_empty() {
-                    let rect = numbers("Rect");
-                    if rect.len() != 4 {
-                        return None;
-                    }
-                    rects.push(bounds(&rect, to_page));
-                }
-                let color = match numbers("C")[..] {
-                    [r, g, b] => [r, g, b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8),
-                    _ => COLORS[0].1,
-                };
-                Some(Mark {
-                    id: a.obj_id()?,
-                    popup: a.get_ref("Popup").map(ObjectIdentifier::from),
-                    rects,
-                    color,
-                    has_appearance: a.contains_key("AP"),
-                })
-            })
-            .collect()
-    }
-
-    /// Bytes del documento con los cambios aplicados, ya comprobados.
-    ///
-    /// `restored` son resaltados quitados antes: como los objetos siguen en el archivo,
-    /// alcanza con volver a nombrarlos, y recuperan todo (autor, comentario, etc.).
-    pub fn with_changes(
-        &self,
-        added: &[Highlight],
-        removed: &[(usize, Mark)],
-        restored: &[(usize, Mark)],
-    ) -> Result<Arc<Vec<u8>>, String> {
-        let bytes = Arc::new(Update::new(self)?.build(added, removed, restored)?);
-
-        // Antes de entregar nada se vuelve a abrir el resultado y se cuentan los resaltados.
-        let failed = || "El PDF tiene una estructura que no permite guardar resaltados.".to_owned();
-        let check = Document::open(bytes.clone(), &self.password, self.name.clone())
-            .map_err(|_| failed())?;
-        if check.sizes != self.sizes {
-            return Err(failed());
-        }
-        for page in 0..self.page_count() {
-            let plus = added.iter().filter(|h| h.page == page).count()
-                + restored.iter().filter(|(p, _)| *p == page).count();
-            let minus = removed.iter().filter(|(p, _)| *p == page).count();
-            if plus + minus > 0 && check.marks(page).len() + minus != self.marks(page).len() + plus
-            {
-                return Err(failed());
-            }
-        }
-        Ok(bytes)
-    }
-}
-
-fn bounds(coordinates: &[f64], to_page: Affine) -> [f32; 4] {
-    let mut points = coordinates
-        .chunks_exact(2)
-        .map(|p| to_page * Point::new(p[0], p[1]));
-    let first = points.next().unwrap_or_default();
-    let r = points.fold(Rect::from_points(first, first), |r, p| r.union_pt(p));
-    [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
-}
-
-struct Update<'a> {
-    doc: &'a Document,
+/// Cambios que se van juntando para agregar al final del archivo.
+pub struct Update<'a> {
+    pub doc: &'a Document,
     original: &'a [u8],
     /// Posición de la tabla de objetos vigente.
     previous: usize,
@@ -159,17 +20,17 @@ struct Update<'a> {
     xref_stream: bool,
     /// Entradas del "trailer" que hay que conservar.
     trailer: String,
-    encrypted: bool,
+    pub encrypted: bool,
     next_id: u32,
     /// Objetos nuevos o reemplazados.
     objects: BTreeMap<u32, (i32, Vec<u8>)>,
 }
 
 impl<'a> Update<'a> {
-    fn new(doc: &'a Document) -> Result<Self, String> {
+    pub fn new(doc: &'a Document) -> Result<Self, String> {
         let original: &[u8] = doc.pdf.data().as_ref();
         let damaged = || {
-            "El PDF tiene la estructura interna dañada: se puede leer, pero no agregarle resaltados."
+            "El PDF tiene la estructura interna dañada: se puede leer, pero no modificar."
                 .to_owned()
         };
         let tail = original.len().saturating_sub(4096);
@@ -234,7 +95,20 @@ impl<'a> Update<'a> {
         })
     }
 
-    fn new_id(&mut self) -> u32 {
+    /// Los textos de un PDF cifrado también tienen que ir cifrados, y eso no se admite.
+    pub fn allow_texts(&self) -> Result<(), String> {
+        if self.encrypted {
+            Err(
+                "Este PDF está protegido: se puede resaltar, subrayar y tachar, pero no \
+                 escribir textos."
+                    .into(),
+            )
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn new_id(&mut self) -> u32 {
         // Hay archivos que declaran mal /Size: nunca pisar un objeto existente.
         let xref = self.doc.pdf.xref();
         while xref
@@ -247,62 +121,41 @@ impl<'a> Update<'a> {
         self.next_id - 1
     }
 
+    /// Agrega un objeto nuevo y devuelve su número.
+    pub fn add(&mut self, body: Vec<u8>) -> u32 {
+        let id = self.new_id();
+        self.objects.insert(id, (0, body));
+        id
+    }
+
+    /// Reemplaza un objeto existente.
+    pub fn replace(&mut self, id: ObjectIdentifier, body: Vec<u8>) {
+        self.objects.insert(id.obj_number, (id.gen_number, body));
+    }
+
+    /// Contenido de un diccionario con los cambios que ya se le hicieron.
+    pub fn dict(&self, dict: &Dict<'_>) -> Result<Vec<u8>, String> {
+        match dict
+            .obj_id()
+            .and_then(|id| self.objects.get(&id.obj_number))
+        {
+            Some((_, body)) => Ok(body.clone()),
+            None => self.copy(dict.data()),
+        }
+    }
+
     /// Copia bytes de un objeto existente. En un PDF cifrado, los textos de los objetos
     /// comprimidos no se pueden mover tal cual, porque quedarían sin cifrar.
-    fn copy(&self, raw: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn copy(&self, raw: &[u8]) -> Result<Vec<u8>, String> {
         let from_file = self.original.as_ptr_range().contains(&raw.as_ptr());
         if self.encrypted && !from_file && has_strings(raw) {
-            return Err("El cifrado de este PDF no permite guardar resaltados.".into());
+            return Err("El cifrado de este PDF no permite guardar cambios.".into());
         }
         Ok(raw.to_vec())
     }
 
-    fn build(
-        mut self,
-        added: &[Highlight],
-        removed: &[(usize, Mark)],
-        restored: &[(usize, Mark)],
-    ) -> Result<Vec<u8>, String> {
-        let mut pages: Vec<usize> = added.iter().map(|h| h.page).collect();
-        pages.extend(removed.iter().chain(restored).map(|(page, _)| *page));
-        pages.sort_unstable();
-        pages.dedup();
-
-        for page in pages {
-            let raw_page = self.doc.pdf.pages()[page].raw();
-            let page_id = raw_page
-                .obj_id()
-                .ok_or("No se pudo ubicar la página dentro del PDF.")?;
-
-            let mut new_refs = Vec::new();
-            for highlight in added.iter().filter(|h| h.page == page) {
-                new_refs.push(self.add_annotation(highlight, page_id));
-            }
-            let back: Vec<ObjectIdentifier> = restored
-                .iter()
-                .filter(|(p, _)| *p == page)
-                .flat_map(|(_, m)| [Some(m.id), m.popup])
-                .flatten()
-                .collect();
-            let gone: Vec<ObjectIdentifier> = removed
-                .iter()
-                .filter(|(p, _)| *p == page)
-                .flat_map(|(_, m)| [Some(m.id), m.popup])
-                .flatten()
-                .collect();
-
-            let annots = self.annotations(raw_page, &gone, &back, &new_refs)?;
-            let body = self.copy(raw_page.data())?;
-            let body =
-                replace_entry(&body, "Annots", &annots).ok_or("No se pudo modificar la página.")?;
-            self.objects
-                .insert(page_id.obj_number, (page_id.gen_number, body));
-        }
-        Ok(self.write())
-    }
-
     /// Lista `/Annots` nueva: lo que había, menos lo quitado, más lo agregado.
-    fn annotations(
+    pub fn annotations(
         &self,
         page: &Dict<'_>,
         gone: &[ObjectIdentifier],
@@ -334,65 +187,7 @@ impl<'a> Update<'a> {
         Ok(out)
     }
 
-    fn add_annotation(&mut self, highlight: &Highlight, page: ObjectIdentifier) -> u32 {
-        let pdf_page = &self.doc.pdf.pages()[highlight.page];
-        let to_pdf = pdf_page.initial_transform(true).to_kurbo().inverse();
-        let [r, g, b] = highlight.color.map(|c| f32::from(c) / 255.0);
-
-        let mut quads = String::new();
-        let mut drawing = format!("/G gs {r:.3} {g:.3} {b:.3} rg\n");
-        let mut area: Option<Rect> = None;
-        for &[x0, y0, x1, y1] in &highlight.rects {
-            // Orden que esperan los lectores: arriba izq., arriba der., abajo izq., abajo der.
-            let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
-                .map(|(x, y)| to_pdf * Point::new(x.into(), y.into()));
-            for p in corners {
-                let _ = write!(quads, "{:.3} {:.3} ", p.x, p.y);
-            }
-            let rect = Rect::from_points(corners[0], corners[3]);
-            let _ = writeln!(
-                drawing,
-                "{:.3} {:.3} {:.3} {:.3} re f",
-                rect.x0,
-                rect.y0,
-                rect.width(),
-                rect.height()
-            );
-            area = Some(area.map_or(rect, |a| a.union(rect)));
-        }
-        let area = area.unwrap_or_default();
-        let bbox = format!(
-            "[{:.3} {:.3} {:.3} {:.3}]",
-            area.x0, area.y0, area.x1, area.y1
-        );
-
-        // En un PDF cifrado el dibujo tendría que ir cifrado; se omite, y cada lector lo
-        // genera a partir de /QuadPoints y /C.
-        let appearance = if self.encrypted {
-            String::new()
-        } else {
-            let id = self.new_id();
-            let body = format!(
-                "<< /Type /XObject /Subtype /Form /BBox {bbox} /Resources << /ExtGState \
-                 << /G << /Type /ExtGState /BM /Multiply >> >> >> /Length {} >>\n\
-                 stream\n{drawing}\nendstream",
-                drawing.len()
-            );
-            self.objects.insert(id, (0, body.into_bytes()));
-            format!(" /AP << /N {id} 0 R >>")
-        };
-
-        let id = self.new_id();
-        let body = format!(
-            "<< /Type /Annot /Subtype /Highlight /F 4 /Rect {bbox} /QuadPoints [{quads}] \
-             /C [{r:.3} {g:.3} {b:.3}] /P {} {} R{appearance} >>",
-            page.obj_number, page.gen_number
-        );
-        self.objects.insert(id, (0, body.into_bytes()));
-        id
-    }
-
-    fn write(mut self) -> Vec<u8> {
+    pub fn write(mut self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.original.len() + 64 * 1024);
         out.extend_from_slice(self.original);
         if !out.ends_with(b"\n") {
@@ -588,7 +383,7 @@ impl<'a> Scanner<'a> {
 }
 
 /// Claves de un diccionario y tramo que ocupa cada valor.
-fn dict_entries(data: &[u8]) -> Option<Vec<(String, Range<usize>)>> {
+pub fn dict_entries(data: &[u8]) -> Option<Vec<(String, Range<usize>)>> {
     let mut scanner = Scanner::new(data, 0);
     scanner.skip_space();
     if !data[scanner.at..].starts_with(b"<<") {
@@ -624,7 +419,7 @@ fn array_items(data: &[u8]) -> Option<Vec<Range<usize>>> {
 }
 
 /// Cambia (o agrega) una clave, dejando el resto igual byte por byte.
-fn replace_entry(dict: &[u8], key: &str, value: &[u8]) -> Option<Vec<u8>> {
+pub fn replace_entry(dict: &[u8], key: &str, value: &[u8]) -> Option<Vec<u8>> {
     let existing = dict_entries(dict)?.into_iter().find(|(k, _)| k == key);
     let mut out = Vec::with_capacity(dict.len() + value.len() + 16);
     if let Some((_, range)) = existing {
@@ -642,6 +437,26 @@ fn replace_entry(dict: &[u8], key: &str, value: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(&dict[start..]);
     }
     Some(out)
+}
+
+/// Quita una clave, si está.
+pub fn remove_entry(dict: &[u8], key: &str) -> Option<Vec<u8>> {
+    let mut out = dict.to_vec();
+    if let Some((_, range)) = dict_entries(dict)?.into_iter().find(|(k, _)| k == key) {
+        let start = rfind(&dict[..range.start], b"/")?;
+        out.drain(start..range.end);
+    }
+    Some(out)
+}
+
+/// Escribe un texto como "text string" de PDF.
+pub fn text_string(text: &str) -> String {
+    let mut out = "<FEFF".to_owned();
+    for unit in text.encode_utf16() {
+        let _ = write!(out, "{unit:04X}");
+    }
+    out.push('>');
+    out
 }
 
 fn has_strings(data: &[u8]) -> bool {
@@ -743,6 +558,15 @@ mod tests {
         assert!(find(&new, b"[3 0 R]").is_some() && find(&new, b"1 0 R").is_none());
         let new = replace_entry(b"<< /A 1 >>", "Annots", b"[]").unwrap();
         assert_eq!(dict_entries(&new).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn quita_una_clave() {
+        let dict = b"<</A/B/RC(x /A y)/C[1 2]>>";
+        let new = remove_entry(dict, "RC").unwrap();
+        assert_eq!(new, b"<</A/B/C[1 2]>>");
+        assert_eq!(remove_entry(dict, "Z").unwrap(), dict);
+        assert_eq!(remove_entry(dict, "A").unwrap(), b"<</RC(x /A y)/C[1 2]>>");
     }
 
     #[test]

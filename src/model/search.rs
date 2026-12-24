@@ -1,6 +1,6 @@
 //! Búsqueda dentro del documento: ignora mayúsculas, acentos y cortes de renglón.
 
-use crate::pdf::text::PageChar;
+use super::pdf::text::PageChar;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;

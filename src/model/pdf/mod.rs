@@ -1,11 +1,14 @@
 //! Documento PDF: apertura, índice, enlaces y destinos.
+//! Las anotaciones, los formularios, el dibujo y el texto están en sus propios módulos.
 //!
 //! Sistema de coordenadas: salvo aviso, las posiciones están en "espacio de página":
 //! puntos PDF (1/72"), origen arriba a la izquierda, `y` hacia abajo.
 
-pub mod highlight;
+pub mod annotations;
+pub mod form;
 pub mod render;
 pub mod text;
+mod update;
 
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
@@ -62,6 +65,8 @@ pub struct Document {
     /// Ancho y alto de cada página, con la rotación propia del PDF ya aplicada.
     pub sizes: Vec<(f32, f32)>,
     pub outline: Vec<OutlineItem>,
+    /// Campos de formulario, en el orden en que se recorren.
+    pub fields: Vec<form::Field>,
     page_index: HashMap<ObjectIdentifier, usize>,
     /// Para volver a abrirlo después de modificarlo.
     password: String,
@@ -117,16 +122,23 @@ impl Document {
             author,
             sizes,
             outline: Vec::new(),
+            fields: Vec::new(),
             page_index,
             password: password.to_owned(),
         };
         doc.outline = doc.read_outline();
+        doc.fields = doc.read_fields();
         Ok(doc)
     }
 
-    /// El mismo documento con otro contenido (tras agregar o quitar resaltados).
+    /// El mismo documento con otro contenido (tras modificarlo).
     pub fn reopen(&self, data: Arc<Vec<u8>>) -> Result<Self, OpenError> {
         Self::open(data, &self.password, self.name.clone())
+    }
+
+    /// Está protegido, aunque se haya podido abrir sin contraseña.
+    pub fn is_encrypted(&self) -> bool {
+        update::Update::new(self).is_ok_and(|u| u.encrypted)
     }
 
     pub fn page_count(&self) -> usize {

@@ -3,6 +3,7 @@
 use super::{Insets, PlatformEvent, TextPurpose};
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 pub const IS_MOBILE: bool = false;
 
@@ -21,14 +22,30 @@ pub fn run_desktop() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
 
-    eframe::run_native(
-        crate::APP_NAME,
-        eframe::NativeOptions {
-            viewport,
-            ..Default::default()
-        },
-        Box::new(move |cc| Ok(Box::new(crate::app::App::new(cc, initial)))),
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    run(
+        options,
+        Box::new(move |cc| Ok(Box::new(crate::controller::App::new(cc, initial)))),
     )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run(options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> eframe::Result {
+    eframe::run_native(crate::APP_NAME, options, creator)
+}
+
+/// En macOS hay que crear el bucle de eventos a mano: entre su creación y el arranque es
+/// el único momento en que se puede registrar quién recibe los archivos de Finder.
+#[cfg(target_os = "macos")]
+fn run(options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> eframe::Result {
+    let event_loop =
+        winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    super::macos::receive_files();
+    let mut app = eframe::create_native(crate::APP_NAME, options, creator, &event_loop);
+    Ok(event_loop.run_app(&mut app)?)
 }
 
 fn load_icon() -> Option<egui::IconData> {
@@ -75,6 +92,9 @@ pub fn export_file(_data: &[u8], _name: &str) -> Result<(), String> {
 
 pub fn set_immersive(_on: bool) {}
 
+/// En escritorio el botón Volver de algunos teclados no minimiza la ventana.
+pub fn send_to_background() {}
+
 pub fn copy_text(ctx: &egui::Context, text: String) {
     ctx.copy_text(text);
 }
@@ -82,12 +102,32 @@ pub fn copy_text(ctx: &egui::Context, text: String) {
 /// En escritorio los campos de texto son los de egui; no hace falta un diálogo.
 pub fn ask_text(_purpose: TextPurpose, _title: &str, _initial: &str) {}
 
+/// Avisos de otros hilos, por ejemplo el de impresión.
+static EVENTS: Mutex<Vec<PlatformEvent>> = Mutex::new(Vec::new());
+
+pub(super) fn push_event(ctx: &egui::Context, event: PlatformEvent) {
+    EVENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(event);
+    ctx.request_repaint();
+}
+
 pub fn drain_events() -> Vec<PlatformEvent> {
-    Vec::new()
+    let events = std::mem::take(&mut *EVENTS.lock().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(target_os = "macos")]
+    let events = super::macos::opened_files()
+        .into_iter()
+        .chain(events)
+        .collect();
+    events
 }
 
 pub fn insets() -> Insets {
     Insets::default()
 }
 
-pub fn register_context(_ctx: &egui::Context) {}
+pub fn register_context(_ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    super::macos::register_context(_ctx);
+}
