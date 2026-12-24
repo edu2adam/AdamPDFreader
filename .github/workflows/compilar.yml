@@ -19,6 +19,7 @@ jobs:
       matrix:
         include:
           - { nombre: windows, sistema: windows-latest }
+          - { nombre: windows-arm, sistema: windows-11-arm } #Lo acabo de agregar en esta versión
           - { nombre: linux, sistema: ubuntu-22.04 } # más viejo = compatible con más distribuciones
           - { nombre: macos, sistema: macos-latest }
     defaults:
@@ -84,3 +85,30 @@ jobs:
           name: AdamPDFreader-android
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+
+  publicar:
+    # Solo cuando se sube una etiqueta de versión, por ejemplo v0.2.1
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [escritorio, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: descargas
+      - name: Crear el Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ github.ref_name }}
+        run: |
+          mkdir salida
+          cp descargas/AdamPDFreader-windows/*.exe "salida/AdamPDFreader-$V-windows.exe"
+          cp descargas/AdamPDFreader-linux/*.tar.gz "salida/AdamPDFreader-$V-linux.tar.gz"
+          cp descargas/AdamPDFreader-macos/*.zip "salida/AdamPDFreader-$V-macos.zip"
+          cp descargas/AdamPDFreader-android/*.apk "salida/AdamPDFreader-$V-android.apk"
+          if [ -d descargas/AdamPDFreader-windows-arm ]; then
+            cp descargas/AdamPDFreader-windows-arm/*.exe "salida/AdamPDFreader-$V-windows-arm64.exe"
+          fi
+          gh release create "$V" salida/* --repo "$GITHUB_REPOSITORY" --title "AdamPDFreader $V" --generate-notes
