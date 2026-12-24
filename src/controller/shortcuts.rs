@@ -31,12 +31,13 @@ impl App {
             && self.model.error.is_none()
             && self.model.note.is_none()
             && self.model.print.is_none()
+            && self.model.bookmark.is_none()
         {
             self.shortcuts(ctx, &mut out);
         }
         // Guardar o imprimir incluye el campo que se está completando.
         if out.needs_fields()
-            && let Some(document) = &self.model.document
+            && let Some(document) = self.model.tabs.current()
         {
             self.view.finish_field(document, &mut out);
         }
@@ -65,8 +66,22 @@ impl App {
         } else if pressed(ctrl(Key::S)) {
             out.push(Command::Save);
         }
-        if self.model.document.is_none() {
+        if self.model.tabs.is_empty() {
             return;
+        }
+        if pressed(ctrl_shift(Key::Tab)) {
+            out.push(Command::NextTab(false));
+        } else if pressed(ctrl(Key::Tab)) {
+            out.push(Command::NextTab(true));
+        }
+        if pressed(ctrl(Key::W)) {
+            out.push(Command::CloseTab(self.model.tabs.active()));
+        }
+        if pressed(ctrl(Key::D)) {
+            out.push(Command::ToggleBookmark);
+        }
+        if pressed(ctrl(Key::L)) {
+            out.push(Command::Read);
         }
         if pressed(ctrl(Key::P)) {
             out.push(Command::Print);

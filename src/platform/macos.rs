@@ -87,14 +87,17 @@ pub fn receive_files() {
     app.setDelegate(Some(&delegate));
 }
 
-/// El archivo que haya que abrir. Se muestra uno por vez: si llegan varios, el último.
-pub fn opened_files() -> Option<PlatformEvent> {
-    let path = with_shared(|s| std::mem::take(&mut s.files)).pop()?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    Some(PlatformEvent::OpenFile {
-        name: name.into_owned(),
+/// Los archivos que haya que abrir.
+pub fn opened_files() -> Vec<PlatformEvent> {
+    let files = with_shared(|s| std::mem::take(&mut s.files));
+    let event = |path: PathBuf| PlatformEvent::OpenFile {
+        name: (path.file_name().unwrap_or_default())
+            .to_string_lossy()
+            .into_owned(),
+        location: crate::model::file::location(&path),
         path,
-    })
+    };
+    files.into_iter().map(event).collect()
 }
 
 pub fn register_context(ctx: &egui::Context) {

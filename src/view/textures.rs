@@ -66,6 +66,13 @@ impl Textures {
         }
     }
 
+    /// Deja solo lo del último cuadro: el documento pasa a segundo plano.
+    pub fn park(&mut self) {
+        let frame = self.frame;
+        self.entries.retain(|_, t| t.last_used >= frame);
+        self.wanted.clear();
+    }
+
     pub fn entry(&self, page: usize, slot: Slot) -> Option<&Texture> {
         self.entries.get(&(page, slot))
     }

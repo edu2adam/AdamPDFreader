@@ -5,6 +5,7 @@
 - [x] 2. Arreglar el bug de Android: pantalla en blanco al salir con Volver y abrir otro PDF
 - [x] 3. Firma fija para el APK
 - [x] 4. Reordenar el proyecto con Modelo-Vista-Controlador
+- [ ] 30. Reactivar la versión de Mac en GitHub (en pausa: falta el mensaje de error)
 
 ## Prioridad media
 - [x] 5. Adaptar los temas de `src/themes`
@@ -16,12 +17,12 @@
 ## Prioridad baja
 
 ### Lectura
-- [ ] 10. Archivos recientes
-- [ ] 11. Recordar la última página y el zoom de cada PDF
-- [ ] 12. Pestañas
-- [ ] 13. Ver dos páginas a la vez
-- [ ] 14. Marcadores propios
-- [ ] 15. Lectura en voz alta
+- [x] 10. Archivos recientes
+- [x] 11. Recordar la última página y el zoom de cada PDF
+- [x] 12. Pestañas
+- [x] 13. Ver dos páginas a la vez
+- [x] 14. Marcadores propios
+- [x] 15. Lectura en voz alta
 
 ### Estudio y trabajo
 - [ ] 16. Lista de resaltados, con exportación a texto

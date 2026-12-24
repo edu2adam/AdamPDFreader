@@ -9,20 +9,29 @@ use std::time::SystemTime;
 pub struct Source {
     pub path: PathBuf,
     pub name: String,
+    /// Con qué se lo puede volver a abrir otro día; vacío si no se puede.
+    pub location: String,
     pub data: Option<Arc<Vec<u8>>>,
     /// Tamaño y fecha al leerlo, para no pisar cambios hechos por otro programa.
     pub stamp: Option<Stamp>,
 }
 
 impl Source {
-    pub fn new(path: PathBuf, name: String) -> Self {
+    pub fn new(path: PathBuf, name: String, location: String) -> Self {
         Self {
             path,
             name,
+            location,
             data: None,
             stamp: None,
         }
     }
+}
+
+/// La ruta completa como texto, para recordarla.
+pub fn location(path: &Path) -> String {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    full.to_str().unwrap_or_default().to_owned()
 }
 
 pub type Stamp = (u64, SystemTime);

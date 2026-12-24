@@ -23,14 +23,18 @@ impl View {
     ) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             for (tab, label) in [
                 (SidebarTab::Pages, "Páginas"),
                 (SidebarTab::Outline, "Índice"),
+                (SidebarTab::Bookmarks, "🔖"),
             ] {
-                if ui
-                    .selectable_label(model.sidebar_tab == tab, label)
-                    .clicked()
-                {
+                let button = ui.selectable_label(model.sidebar_tab == tab, label);
+                let button = match tab {
+                    SidebarTab::Bookmarks => button.on_hover_text("Marcadores"),
+                    _ => button,
+                };
+                if button.clicked() {
                     out.push(Command::SetSidebarTab(tab));
                 }
             }
@@ -48,6 +52,7 @@ impl View {
                     .thumbnails(ui, document)
                     .map(|page| Destination { page, y: None });
             }
+            SidebarTab::Bookmarks => target = bookmarks(ui, document, out),
             SidebarTab::Outline if document.doc.outline.is_empty() => {
                 ui.weak("Este documento no tiene índice.");
             }
@@ -127,6 +132,9 @@ impl View {
                     scale: scale / ppp,
                 };
                 self.draw_marks(ui, document, Slot::Thumbnail, &placement);
+                if document.is_bookmarked(page) {
+                    ribbon(ui, rect);
+                }
                 let selected = page == current;
                 let visuals = ui.visuals();
                 let stroke = if selected {
@@ -156,6 +164,78 @@ impl View {
         self.thumbs_visible = output.inner;
         clicked
     }
+}
+
+/// Señal de página marcada, en la esquina de la miniatura.
+fn ribbon(ui: &egui::Ui, page: Rect) {
+    let (x, y) = (page.max.x - 18.0, page.min.y);
+    let shape = [
+        pos2(x, y),
+        pos2(x + 10.0, y),
+        pos2(x + 10.0, y + 18.0),
+        pos2(x + 5.0, y + 13.0),
+        pos2(x, y + 18.0),
+    ];
+    // La muesca de abajo no es convexa: se dibuja en dos mitades.
+    let color = Color32::from_rgb(214, 48, 49);
+    for half in [[0, 1, 2, 3], [0, 1, 3, 4]] {
+        let points = half.map(|i| shape[i]).to_vec();
+        ui.painter()
+            .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+}
+
+/// Marcadores del usuario. Devuelve a dónde ir, si se eligió uno.
+fn bookmarks(
+    ui: &mut egui::Ui,
+    document: &OpenDocument,
+    out: &mut Commands,
+) -> Option<Destination> {
+    let current = document.navigation.current_page;
+    let label = if document.is_bookmarked(current) {
+        "Quitar de esta página"
+    } else {
+        "Marcar esta página"
+    };
+    if ui.button(label).on_hover_text("Ctrl+D").clicked() {
+        out.push(Command::ToggleBookmark);
+    }
+    ui.add_space(4.0);
+    if document.bookmarks.is_empty() {
+        ui.weak("Todavía no marcaste ninguna página.");
+    }
+    let mut target = None;
+    egui::ScrollArea::vertical()
+        .id_salt("marcadores")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for mark in &document.bookmarks {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("✖").on_hover_text("Quitar").clicked() {
+                            out.push(Command::RemoveBookmark(mark.page));
+                        }
+                        let rename = ui.small_button("✏").on_hover_text("Cambiar el nombre");
+                        if rename.clicked() {
+                            out.push(Command::EditBookmark(mark.page));
+                        }
+                        ui.weak((mark.page + 1).to_string());
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let selected = mark.page == current;
+                            let button = Button::selectable(selected, &mark.title).truncate();
+                            if ui.add(button).on_hover_text(&mark.title).clicked() {
+                                target = Some(Destination {
+                                    page: mark.page,
+                                    y: None,
+                                });
+                            }
+                        });
+                    });
+                });
+            }
+        });
+    target
 }
 
 fn outline_items(

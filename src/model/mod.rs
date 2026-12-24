@@ -4,19 +4,26 @@ pub mod document;
 pub mod file;
 mod history;
 pub mod layout;
+pub mod library;
 pub mod navigation;
 pub mod pdf;
 pub mod preferences;
 pub mod print;
 pub mod search;
 pub mod selection;
+pub mod speech;
+pub mod tabs;
 pub mod themes;
 
 use document::OpenDocument;
+use eframe::egui::Id;
 use file::Source;
+use library::Library;
 use pdf::annotations::Annotation;
 use preferences::Preferences;
 use print::PrintDialog;
+use speech::{Reading, Voice};
+use tabs::Tabs;
 
 /// Qué hace el puntero sobre las páginas.
 #[derive(Clone, Copy, PartialEq)]
@@ -31,12 +38,15 @@ pub enum Tool {
 pub enum SidebarTab {
     Pages,
     Outline,
+    Bookmarks,
 }
 
 /// Lo que se quería hacer cuando hubo que preguntar por los cambios sin guardar.
 pub enum Leave {
-    Close,
-    Open(Source),
+    /// Cerrar el programa.
+    App,
+    /// Cerrar una pestaña.
+    Tab(Id),
 }
 
 /// Pedido de contraseña en curso.
@@ -54,9 +64,16 @@ pub struct NoteEditor {
     pub text: String,
 }
 
+/// Marcador al que se le está cambiando el nombre.
+pub struct BookmarkEditor {
+    pub page: usize,
+    pub title: String,
+}
+
 /// Estado completo del programa: la vista lo lee y el controlador lo cambia.
 pub struct Model {
-    pub document: Option<OpenDocument>,
+    pub tabs: Tabs,
+    pub library: Library,
     pub preferences: Preferences,
     pub loading: bool,
     pub password: Option<PasswordPrompt>,
@@ -66,7 +83,12 @@ pub struct Model {
     pub notice: Option<(String, f64)>,
     pub leaving: Option<Leave>,
     pub note: Option<NoteEditor>,
+    pub bookmark: Option<BookmarkEditor>,
     pub print: Option<PrintDialog>,
+    /// Lectura en voz alta en curso.
+    pub reading: Option<Reading>,
+    /// Voces del sistema; `None` hasta que se necesitan.
+    pub voices: Option<Vec<Voice>>,
     pub presenting: bool,
     pub sidebar_tab: SidebarTab,
     pub search_open: bool,
@@ -76,9 +98,10 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(preferences: Preferences, tool: Tool) -> Self {
+    pub fn new(preferences: Preferences, library: Library, tool: Tool) -> Self {
         Self {
-            document: None,
+            tabs: Tabs::default(),
+            library,
             preferences,
             loading: false,
             password: None,
@@ -86,7 +109,10 @@ impl Model {
             notice: None,
             leaving: None,
             note: None,
+            bookmark: None,
             print: None,
+            reading: None,
+            voices: None,
             presenting: false,
             sidebar_tab: SidebarTab::Pages,
             search_open: false,
@@ -96,10 +122,8 @@ impl Model {
         }
     }
 
-    /// Hay cambios sin guardar.
+    /// El documento que se ve tiene cambios sin guardar.
     pub fn is_modified(&self) -> bool {
-        self.document
-            .as_ref()
-            .is_some_and(OpenDocument::is_modified)
+        self.tabs.current().is_some_and(OpenDocument::is_modified)
     }
 }

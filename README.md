@@ -5,11 +5,14 @@ Lector de PDF escrito en Rust para **Windows, Linux, macOS y Android**, con el m
 ## Qué hace
 
 - Lectura continua, zoom de 10 % a 1000 % (nítido en todos los niveles), ajuste al ancho o a la página, giro.
+- Varios documentos a la vez, en pestañas, y dos páginas lado a lado, con o sin tapa.
+- Recuerda por dónde iba cada documento, los abiertos hace poco y los marcadores del usuario. Todo queda en la computadora, en un archivo propio: no se agrega nada al PDF.
 - Búsqueda en todo el documento sin distinguir acentos ni mayúsculas.
 - Selección y copia de texto.
 - Resaltar, subrayar, tachar y poner notas, en cuatro colores. Se guarda en el mismo PDF o en una copia, como anotaciones estándar que también muestran otros lectores.
 - Formularios: textos, casillas, opciones y listas, que se completan sobre la página.
 - Impresión, con las anotaciones y los formularios incluidos.
+- Lectura en voz alta, con las voces del sistema: resalta la frase que va leyendo, pasa sola las páginas y saltea encabezados, pies y números de página. Se eligen la voz y la velocidad. El texto no sale del dispositivo.
 - Modo presentación: una página por vez a pantalla completa.
 - Panel de miniaturas e índice, que se puede ocultar, y enlaces (internos y web).
 - PDF con contraseña.
@@ -30,6 +33,9 @@ Lector de PDF escrito en Rust para **Windows, Linux, macOS y Android**, con el m
 | Clic derecho | Comentar o quitar una marca, agregar una nota |
 | Tab / Mayús+Tab | En un formulario, campo de texto siguiente / anterior |
 | Ctrl+Z / Ctrl+Y | Deshacer / rehacer anotaciones y campos, incluso después de guardar |
+| Ctrl+Tab / Ctrl+Mayús+Tab / Ctrl+W | Pestaña siguiente / anterior / cerrar |
+| Ctrl+D | Marcar la página, o quitarle la marca |
+| Ctrl+L | Leer en voz alta lo seleccionado o desde donde se está; pausar y seguir (Esc para terminar) |
 | Ctrl+S / Ctrl+Mayús+S | Guardar / guardar como |
 | Ctrl+P | Imprimir |
 | F4 | Mostrar u ocultar las miniaturas |
@@ -72,9 +78,13 @@ Resultado: `target\release\AdamPDFreader.exe`, un solo archivo que no necesita i
 ### Linux
 
 ```
-cargo build --release
-sh empaquetado/linux-instalar.sh    # opcional: lo agrega al menú de aplicaciones
+sh empaquetado/linux-paquete.sh
 ```
+
+Deja en `dist` dos archivos:
+
+- **`.deb`**, el instalador para Ubuntu, Debian, Linux Mint y similares. Se instala con doble clic o con `sudo apt install ./AdamPDFreader-vX.Y.Z-linux.deb`, y se quita con `sudo apt remove adampdfreader`.
+- **`.tar.gz`**, para las demás distribuciones. Se descomprime y se ejecuta `sh empaquetado/linux-instalar.sh`, que lo instala solo para el usuario actual; con `--quitar` lo desinstala.
 
 ### macOS
 
@@ -121,18 +131,21 @@ Para agregar una función: se suma la orden en `command.rs`, se decide qué hace
 |---|---|
 | **`src/model/`** | **Modelo** |
 | `mod.rs` | Estado completo del programa |
+| `tabs.rs`, `library.rs` | Documentos abiertos, y lo que se recuerda de cada uno |
 | `document.rs` | Documento abierto: texto, búsqueda, selección y guardado en memoria |
 | `history.rs` | Anotar, quitar, completar campos, deshacer y rehacer |
 | `navigation.rs`, `layout.rs` | Página, zoom, giro y posición de las páginas |
 | `search.rs`, `selection.rs` | Búsqueda y texto seleccionado |
 | `preferences.rs`, `themes.rs` | Lo que se recuerda entre sesiones, y los temas |
+| `speech.rs` | Separar el texto en frases para leerlo, y elegir la voz |
 | `print.rs` | Qué se imprime y cómo se prepara |
 | `file.rs` | Escritura segura en el disco |
 | `pdf/` | Motor: apertura, dibujo en hilos de fondo, texto, anotaciones (`annotations.rs`), formularios (`form.rs`) y escritura de los cambios (`update.rs`) |
 | **`src/view/`** | **Vista** |
 | `mod.rs` | Disposición general de la ventana |
-| `toolbar.rs`, `sidebar.rs`, `dialogs.rs` | Barras y menú, miniaturas e índice, diálogos |
+| `toolbar.rs`, `tab_bar.rs`, `sidebar.rs`, `dialogs.rs` | Barras y menú, pestañas, miniaturas, índice y marcadores, diálogos |
 | `pages.rs`, `fields.rs`, `presentation.rs` | Páginas con el puntero, campos de formulario y presentación |
+| `reading_bar.rs` | Controles de la lectura en voz alta |
 | `theme.rs` | Aplica los colores de un tema |
 | `textures.rs`, `placement.rs` | Imágenes en memoria de vídeo y coordenadas |
 | **`src/controller/`** | **Controlador** |
@@ -140,7 +153,9 @@ Para agregar una función: se suma la orden en `command.rs`, se decide qué hace
 | `command.rs` | Lista de órdenes |
 | `shortcuts.rs` | Teclado |
 | `files.rs` | Abrir y guardar |
-| **`src/platform/`** | Lo propio de cada sistema, incluida la impresión |
+| `tabs.rs` | Cambiar y cerrar pestañas, y recordar por dónde iba cada documento |
+| `speech.rs` | Lectura en voz alta: pasar de frase y de página |
+| **`src/platform/`** | Lo propio de cada sistema, incluidas la impresión y la voz |
 | **`src/themes/`** | Colores de cada tema. `build.rs` los incorpora al compilar: para agregar uno, se suma su archivo y se lo nombra en `temas.json` |
 | `compilar.bat` | Compila para cada sistema desde Windows |
 | `empaquetado/` | Archivos e instaladores para Linux y macOS |
@@ -153,7 +168,9 @@ Bibliotecas principales: [hayro](https://github.com/LaurenzV/hayro) (motor PDF, 
 
 - En los PDF protegidos se puede resaltar, subrayar, tachar y marcar casillas, pero no escribir notas ni textos.
 - Los formularios no hacen cálculos automáticos (JavaScript) ni validan lo escrito, y no se pueden firmar.
+- En Android quedan hasta cinco documentos abiertos, y lo que envía otra aplicación (por ejemplo, un mensaje) normalmente no se puede reabrir desde Recientes.
 - De los temas se usan los colores, no los efectos (degradados, resplandores, tipografías).
 - En Android los cambios se guardan siempre como una copia, en el lugar que elija el usuario.
+- La lectura en voz alta dice «fórmula» en lugar de las ecuaciones, y puede desordenar tablas y páginas con varias columnas. En Linux necesita `speech-dispatcher` o `espeak-ng`. En Android se detiene al pasar a otra aplicación, y solo ofrece voces que funcionan sin internet.
 - hayro todavía no admite algunos efectos de transparencia poco comunes (grupos aislados y *knockout*).
-- En los PDF escaneados sin OCR no hay texto para buscar ni copiar.
+- En los PDF escaneados sin OCR no hay texto para buscar, copiar ni leer en voz alta.

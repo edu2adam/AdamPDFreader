@@ -7,14 +7,16 @@ use std::sync::{Mutex, PoisonError};
 
 pub const IS_MOBILE: bool = false;
 
-/// Punto de entrada de escritorio. Acepta la ruta de un PDF como primer argumento.
+const APP_ID: &str = "adam-pdf-reader";
+
+/// Punto de entrada de escritorio. Acepta las rutas de los PDF como argumentos.
 pub fn run_desktop() -> eframe::Result {
     env_logger::init();
-    let initial = std::env::args_os().nth(1).map(PathBuf::from);
+    let initial = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(crate::APP_NAME)
-        .with_app_id("adam-pdf-reader")
+        .with_app_id(APP_ID)
         .with_inner_size([1100.0, 800.0])
         .with_min_inner_size([360.0, 320.0])
         .with_drag_and_drop(true);
@@ -60,13 +62,24 @@ fn load_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Muestra el diálogo "Abrir" del sistema.
-pub fn pick_file() -> Option<PathBuf> {
+/// Muestra el diálogo "Abrir" del sistema. Se pueden elegir varios.
+pub fn pick_files() -> Vec<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Abrir PDF")
         .add_filter("Documentos PDF", &["pdf", "PDF"])
         .add_filter("Todos los archivos", &["*"])
-        .pick_file()
+        .pick_files()
+        .unwrap_or_default()
+}
+
+/// Ruta de un documento reciente.
+pub fn reopen(location: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(location))
+}
+
+/// Carpeta en la que el programa guarda sus datos.
+pub fn data_folder() -> Option<PathBuf> {
+    eframe::storage_dir(APP_ID)
 }
 
 /// Pregunta dónde guardar.

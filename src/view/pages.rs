@@ -6,7 +6,7 @@ use super::placement::Placement;
 use super::textures::{Slot, Texture};
 use crate::controller::{Command, Commands};
 use crate::model::document::OpenDocument;
-use crate::model::layout::{UNITS, rotated};
+use crate::model::layout::{Spread, UNITS, rotated};
 use crate::model::navigation::Navigation;
 use crate::model::pdf::LinkTarget;
 use crate::model::pdf::annotations::{Annotation, Kind, shapes};
@@ -133,9 +133,22 @@ impl View {
             let rect = document.navigation.layout.pages[page].translate(content);
             let placement = self.draw_page(ui, document, page, rect, view, model.invert);
             self.draw_fields(ui, document, &placement, out);
+            draw_sentence(ui, model, document, &placement);
         }
-        let neighbors = [shown.end, shown.start.wrapping_sub(1)];
-        for page in neighbors {
+        let start = shown.start;
+        let neighbors = [
+            shown.end,
+            start.wrapping_sub(1),
+            shown.end + 1,
+            start.wrapping_sub(2),
+        ];
+        // De a dos páginas, la fila vecina tiene dos.
+        let count = if document.navigation.spread == Spread::Single {
+            2
+        } else {
+            4
+        };
+        for page in neighbors.into_iter().take(count) {
             if page < document.doc.page_count() {
                 self.page_texture(ui.ctx(), document, page, model.invert);
             }
@@ -154,6 +167,7 @@ impl View {
         };
         if document.selection.is_some() {
             option(ui, "Copiar", Command::CopySelection);
+            option(ui, "Leer en voz alta", Command::Read);
             for (label, kind) in [
                 ("Resaltar", Kind::Highlight),
                 ("Subrayar", Kind::Underline),
@@ -174,6 +188,7 @@ impl View {
             option(ui, remove, Command::RemoveAnnotation(page, x, y));
             ui.separator();
         }
+        option(ui, "Leer desde acá", Command::ReadFrom(page, x, y));
         option(ui, "Agregar nota acá…", Command::AddNote(page, x, y));
     }
 
@@ -400,7 +415,7 @@ impl View {
         // Página que está a esa altura y punto dentro de ella.
         let layout = &document.navigation.layout;
         let locate = |pos: Pos2| {
-            let page = layout.page_at(pos.y - content.y);
+            let page = layout.page_near(pos - content);
             let placement = placement(document, page, layout.pages[page].translate(content));
             let (x, y) = placement.to_page(pos);
             (page, placement.rect, x, y)
@@ -529,6 +544,21 @@ impl View {
             {
                 response.clone().on_hover_text_at_pointer(&annotation.text);
             }
+        }
+    }
+}
+
+/// Resalta la frase que se está leyendo en voz alta.
+fn draw_sentence(ui: &egui::Ui, model: &Model, document: &OpenDocument, placement: &Placement) {
+    if let Some(reading) = &model.reading
+        && reading.page == placement.page
+        && let Some(sentence) = reading.current()
+        && let Some(text) = document.texts.get(&reading.page)
+    {
+        let color = Color32::from_rgba_unmultiplied(0, 170, 130, 75);
+        for rect in text.highlight_rects(sentence.range.clone()) {
+            ui.painter()
+                .rect_filled(placement.to_screen(rect), 2.0, color);
         }
     }
 }

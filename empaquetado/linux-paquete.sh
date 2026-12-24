@@ -1,5 +1,6 @@
 #!/bin/sh
-# Compila para Linux y arma dist/AdamPDFreader-vX.Y.Z-linux.tar.gz
+# Compila para Linux y arma, en dist, el instalador AdamPDFreader-vX.Y.Z-linux.deb y
+# AdamPDFreader-vX.Y.Z-linux.tar.gz, para las distribuciones que no usan .deb.
 # Lo usa compilar.bat (a través de WSL o Docker), y también sirve en un Linux común.
 # Con --revisar solo comprueba que esté lo necesario.
 set -eu
@@ -34,7 +35,7 @@ case "$(uname -m)" in
     aarch64) sistema=linux-arm64 ;;
     *) sistema="linux-$(uname -m)" ;;
 esac
-salida="dist/AdamPDFreader-v$version-$sistema.tar.gz"
+salida="dist/AdamPDFreader-v$version-$sistema"
 
 cargo build --release --locked --bin AdamPDFreader
 
@@ -46,8 +47,14 @@ install -m755 empaquetado/linux-instalar.sh "$armado/empaquetado/"
 install -m644 empaquetado/adam-pdf-reader.desktop "$armado/empaquetado/"
 install -m644 assets/icono.png "$armado/assets/"
 chmod 755 "$armado"
-tar -C "$armado" -czf "$salida" .
+tar -C "$armado" -czf "$salida.tar.gz" .
 
 echo
-echo "  Listo: $salida"
+if command -v dpkg-deb >/dev/null 2>&1; then
+    sh empaquetado/linux-deb.sh "$CARGO_TARGET_DIR/release/AdamPDFreader" "$salida.deb"
+    echo "  Listo: $salida.deb (instalador para Ubuntu, Debian, Mint...)"
+else
+    echo "  [AVISO] No se armo el .deb: solo se puede en Ubuntu, Debian o similares."
+fi
+echo "  Listo: $salida.tar.gz (para las demas distribuciones)"
 echo "  Funciona en distribuciones con glibc $(getconf GNU_LIBC_VERSION | cut -d' ' -f2) o posterior."

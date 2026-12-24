@@ -46,6 +46,7 @@ jobs:
           cp assets/icono.png dist/tmp/assets/
           tar -C dist/tmp -czf dist/AdamPDFreader-linux.tar.gz .
           rm -r dist/tmp
+          sh empaquetado/linux-deb.sh target/release/AdamPDFreader dist/AdamPDFreader-linux.deb
 
       - name: Armar .app universal, Intel y Apple Silicon (macOS)
         if: runner.os == 'macOS'
@@ -146,6 +147,7 @@ jobs:
           mkdir salida
           cp descargas/AdamPDFreader-windows/*.exe "salida/AdamPDFreader-$V-windows.exe"
           cp descargas/AdamPDFreader-windows-arm/*.exe "salida/AdamPDFreader-$V-windows-arm64.exe"
+          cp descargas/AdamPDFreader-linux/*.deb "salida/AdamPDFreader-$V-linux.deb"
           cp descargas/AdamPDFreader-linux/*.tar.gz "salida/AdamPDFreader-$V-linux.tar.gz"
           if [ -d descargas/AdamPDFreader-macos ]; then # falta cuando está en pausa
             cp descargas/AdamPDFreader-macos/*.zip "salida/AdamPDFreader-$V-macos.zip"

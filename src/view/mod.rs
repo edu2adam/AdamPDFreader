@@ -5,7 +5,9 @@ mod fields;
 mod pages;
 mod placement;
 mod presentation;
+mod reading_bar;
 mod sidebar;
+mod tab_bar;
 mod textures;
 mod theme;
 mod toolbar;
@@ -17,6 +19,7 @@ use crate::platform::{self, IS_MOBILE};
 use eframe::egui::{self, Align, Button, Layout, Pos2, vec2};
 pub use pages::Shown;
 use std::ops::Range;
+use tab_bar::tab_bar;
 use textures::Textures;
 
 /// Por debajo de este ancho la barra se reparte entre arriba y abajo (teléfonos).
@@ -105,13 +108,23 @@ impl View {
         egui::Panel::top("toolbar")
             .frame(bar)
             .show(ui, |ui| self.toolbar(ui, model, narrow, out));
-        let Some(document) = &model.document else {
+        let Some(document) = model.tabs.current() else {
             return;
         };
+        if model.tabs.len() > 1 {
+            egui::Panel::top("tabs")
+                .frame(bar)
+                .show(ui, |ui| tab_bar(ui, model, out));
+        }
         if model.search_open {
             egui::Panel::top("search")
                 .frame(bar)
                 .show(ui, |ui| self.search_bar(ui, document, out));
+        }
+        if let Some(reading) = &model.reading {
+            egui::Panel::bottom("lectura")
+                .frame(bar)
+                .show(ui, |ui| reading_bar::reading_bar(ui, model, reading, out));
         }
         if narrow {
             egui::Panel::bottom("bottom_bar").frame(bar).show(ui, |ui| {
@@ -127,8 +140,8 @@ impl View {
             });
         }
         if model.preferences.sidebar {
-            egui::Panel::left("sidebar")
-                .default_size(if narrow { width * 0.6 } else { 190.0 })
+            egui::Panel::left("panel_lateral")
+                .default_size(if narrow { width * 0.6 } else { 230.0 })
                 .show(ui, |ui| self.sidebar(ui, model, document, narrow, out));
         }
     }
@@ -143,28 +156,32 @@ impl View {
         let background = theme::color(theme::current(model.preferences.theme, ui).page);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(background))
-            .show(ui, |ui| match &model.document {
+            .show(ui, |ui| match model.tabs.current() {
                 Some(document) => Some(self.canvas(ui, model, document, out)),
                 None => {
-                    welcome(ui, model.loading, out);
+                    welcome(ui, model, out);
                     None
                 }
             })
             .inner
     }
 
-    /// Se empezó a mostrar otro documento: lo recordado del anterior ya no sirve.
-    pub fn document_changed(&mut self) {
-        *self = Self {
-            focus_search: self.focus_search,
-            ..Self::default()
-        };
+    /// El documento deja de verse, pero sigue abierto en otra pestaña.
+    pub fn park(&mut self) {
+        self.textures.park();
+        self.focus_search = false;
+        self.editing = None;
+        self.area = None;
+        // Al volver, el panel se acomoda de nuevo a la página actual.
+        self.thumbs_visible = 0..0;
+        self.thumbs_current = usize::MAX;
     }
 }
 
-fn welcome(ui: &mut egui::Ui, loading: bool, out: &mut Commands) {
+fn welcome(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
+    let has_recent = model.library.recent().next().is_some();
     ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.32);
+        ui.add_space(ui.available_height() * if has_recent { 0.16 } else { 0.32 });
         ui.heading(crate::APP_NAME);
         ui.add_space(8.0);
         ui.label(if IS_MOBILE {
@@ -173,7 +190,7 @@ fn welcome(ui: &mut egui::Ui, loading: bool, out: &mut Commands) {
             "Abrí un PDF o arrastralo hasta esta ventana."
         });
         ui.add_space(16.0);
-        if loading {
+        if model.loading {
             ui.spinner();
         } else if ui
             .add(Button::new("🗁  Abrir PDF").min_size(vec2(160.0, 40.0)))
@@ -181,5 +198,71 @@ fn welcome(ui: &mut egui::Ui, loading: bool, out: &mut Commands) {
         {
             out.push(Command::PickFile);
         }
+        if has_recent {
+            ui.add_space(24.0);
+            ui.label(egui::RichText::new("Recientes").strong());
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| recent_files(ui, model, out));
+        }
     });
+}
+
+/// Los últimos documentos abiertos, para volver a abrirlos con un clic.
+fn recent_files(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
+    let width = (ui.available_width() - 24.0).min(520.0);
+    for entry in model.library.recent() {
+        let folder = std::path::Path::new(&entry.location)
+            .parent()
+            .filter(|_| !IS_MOBILE)
+            .map(|p| p.display().to_string());
+        let page = format!("pág. {}", entry.place.page + 1);
+        let detail = folder.map_or(page.clone(), |f| format!("{page}  ·  {f}"));
+        if recent_file(ui, width, &entry.name, &detail)
+            .on_hover_text(&entry.location)
+            .clicked()
+        {
+            out.push(Command::OpenRecent(entry.location.clone()));
+        }
+    }
+    ui.add_space(6.0);
+    if ui.small_button("Vaciar la lista").clicked() {
+        out.push(Command::ForgetRecent);
+    }
+}
+
+/// Botón de dos renglones: el nombre y, más chico, dónde está.
+fn recent_file(ui: &mut egui::Ui, width: f32, name: &str, detail: &str) -> egui::Response {
+    let size = vec2(width, if IS_MOBILE { 56.0 } else { 44.0 });
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let look = *ui.style().interact(&response);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        look.corner_radius,
+        look.weak_bg_fill,
+        look.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let inside = rect.shrink2(vec2(12.0, 0.0));
+    let line = |ui: &egui::Ui, text: &str, style, color, y: f32, align| {
+        let galley = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            inside.width(),
+            style,
+        );
+        let y = match align {
+            Align::Max => y - galley.size().y,
+            _ => y,
+        };
+        ui.painter()
+            .galley(egui::pos2(inside.min.x, y), galley, color);
+    };
+    let middle = rect.center().y + 2.0;
+    let (strong, weak) = (look.text_color(), ui.visuals().weak_text_color());
+    line(ui, name, egui::TextStyle::Body, strong, middle, Align::Max);
+    line(ui, detail, egui::TextStyle::Small, weak, middle, Align::Min);
+    response
 }

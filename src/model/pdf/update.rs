@@ -108,6 +108,15 @@ impl<'a> Update<'a> {
         }
     }
 
+    /// Primer valor de /ID, en hexadecimal.
+    pub fn first_id(&self) -> String {
+        let Some((_, id)) = self.trailer.split_once("/ID") else {
+            return String::new();
+        };
+        let id = id.split_once('<').and_then(|(_, id)| id.split_once('>'));
+        id.map_or("", |(id, _)| id.trim()).to_ascii_uppercase()
+    }
+
     pub fn new_id(&mut self) -> u32 {
         // Hay archivos que declaran mal /Size: nunca pisar un objeto existente.
         let xref = self.doc.pdf.xref();

@@ -1,7 +1,8 @@
 //! El documento abierto: contenido, texto, búsqueda, selección y anotaciones.
 
-use super::file::Stamp;
+use super::file::{Source, Stamp};
 use super::history::Action;
+use super::library::{Bookmark, Entry, now};
 use super::navigation::Navigation;
 use super::pdf::annotations::{Annotation, Changes, Kind};
 use super::pdf::form::Field;
@@ -15,6 +16,7 @@ use hayro::hayro_syntax::object::ObjectIdentifier;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 pub struct OpenDocument {
@@ -25,6 +27,15 @@ pub struct OpenDocument {
     pub stamp: Option<Stamp>,
     /// Distinto para cada documento abierto.
     id: egui::Id,
+    /// Con qué se lo puede volver a abrir otro día.
+    pub location: String,
+    /// Identificador propio del PDF.
+    stable_id: String,
+    opened: u64,
+    /// Páginas que marcó el usuario, en orden.
+    pub bookmarks: Vec<Bookmark>,
+    /// El usuario eligió no guardar los cambios al cerrar.
+    pub abandoned: bool,
     /// Los hilos de fondo lo usan para avisar que terminaron algo.
     ctx: egui::Context,
     pool: RenderPool,
@@ -49,18 +60,19 @@ pub struct OpenDocument {
 }
 
 impl OpenDocument {
-    pub fn new(
-        doc: Arc<Document>,
-        path: PathBuf,
-        stamp: Option<Stamp>,
-        ctx: &egui::Context,
-    ) -> Self {
+    pub fn new(doc: Arc<Document>, source: Source, ctx: &egui::Context) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let overlays = Overlays::default();
         Self {
             name: doc.name.clone(),
-            path,
-            stamp,
-            id: egui::Id::unique(Arc::as_ptr(&doc)),
+            path: source.path,
+            stamp: source.stamp,
+            id: egui::Id::unique(("documento", NEXT.fetch_add(1, Ordering::Relaxed))),
+            location: source.location,
+            stable_id: doc.stable_id(),
+            opened: now(),
+            bookmarks: Vec::new(),
+            abandoned: false,
             ctx: ctx.clone(),
             pool: RenderPool::new(&doc, &overlays, ctx),
             overlays,
@@ -85,6 +97,49 @@ impl OpenDocument {
 
     pub fn field(&self, widget: ObjectIdentifier) -> Option<&Field> {
         self.doc.fields.iter().find(|f| f.widget == widget)
+    }
+
+    // --- Biblioteca --------------------------------------------------------------------------
+
+    pub fn stable_id(&self) -> &str {
+        &self.stable_id
+    }
+
+    /// Lo que hay que recordar de este documento.
+    pub fn entry(&self) -> Option<Entry> {
+        Some(Entry {
+            location: self.location.clone(),
+            name: self.name.clone(),
+            id: self.stable_id.clone(),
+            opened: self.opened,
+            recent: true,
+            place: self.navigation.place()?,
+            bookmarks: self.bookmarks.clone(),
+        })
+    }
+
+    /// Vuelve a como estaba la última vez.
+    pub fn restore(&mut self, entry: &Entry) {
+        let count = self.doc.page_count();
+        self.navigation.restore(entry.place, count);
+        self.bookmarks.clone_from(&entry.bookmarks);
+        self.bookmarks.retain(|b| b.page < count);
+    }
+
+    pub fn is_bookmarked(&self, page: usize) -> bool {
+        self.bookmarks.iter().any(|b| b.page == page)
+    }
+
+    /// Marca una página o le quita la marca.
+    pub fn toggle_bookmark(&mut self, page: usize) {
+        if self.is_bookmarked(page) {
+            self.bookmarks.retain(|b| b.page != page);
+            return;
+        }
+        let section = self.doc.section(page).map(str::to_owned);
+        let title = section.unwrap_or_else(|| format!("Página {}", page + 1));
+        self.bookmarks.push(Bookmark { page, title });
+        self.bookmarks.sort_by_key(|b| b.page);
     }
 
     // --- Navegación --------------------------------------------------------------------------

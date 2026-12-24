@@ -21,7 +21,7 @@ impl View {
     }
 
     pub fn presentation(&mut self, ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
-        let Some(document) = &model.document else {
+        let Some(document) = model.tabs.current() else {
             return;
         };
         let ctx = ui.ctx().clone();

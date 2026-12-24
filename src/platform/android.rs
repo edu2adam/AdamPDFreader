@@ -62,7 +62,7 @@ fn android_main(app: AndroidApp) {
             android_app: Some(app),
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(crate::controller::App::new(cc, None)))),
+        Box::new(|cc| Ok(Box::new(crate::controller::App::new(cc, Vec::new())))),
     );
     if let Err(e) = result {
         log::error!("La interfaz terminó con error: {e}");
@@ -92,12 +92,32 @@ fn call_activity(f: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Resu
 }
 
 /// Abre el selector de Android. La respuesta llega después, como `PlatformEvent::OpenFile`.
-pub fn pick_file() -> Option<PathBuf> {
+pub fn pick_files() -> Vec<PathBuf> {
     call_activity(|env, activity| {
         env.call_method(activity, jni_str!("pickFile"), jni_sig!("()V"), &[])?;
         Ok(())
     });
+    Vec::new()
+}
+
+/// Vuelve a abrir un documento reciente. Llega después, como `PlatformEvent::OpenFile`.
+pub fn reopen(location: &str) -> Option<PathBuf> {
+    call_activity(|env, activity| {
+        let location = env.new_string(location)?;
+        env.call_method(
+            activity,
+            jni_str!("reopenFile"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&location)],
+        )?;
+        Ok(())
+    });
     None
+}
+
+/// Carpeta privada en la que la aplicación guarda sus datos.
+pub fn data_folder() -> Option<PathBuf> {
+    with_shared(|s| s.app.as_ref().and_then(AndroidApp::internal_data_path))
 }
 
 /// En Android el lugar se elige con [`export_file`].
@@ -164,6 +184,45 @@ pub fn print(
             )?;
             Ok(())
         });
+    });
+}
+
+/// Qué hacer si no se encontró ninguna voz.
+pub const NO_VOICES: &str = "Este dispositivo no tiene un motor de voz instalado. Se agrega en \
+                             Ajustes → Accesibilidad → Texto a voz.";
+
+/// Busca las voces. Llegan después, como `PlatformEvent::Voices`.
+pub fn find_voices(_ctx: &egui::Context) {
+    call_activity(|env, activity| {
+        env.call_method(activity, jni_str!("findVoices"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Dice una frase, cortando la anterior. Al terminar llega `PlatformEvent::Spoken`.
+pub fn speak(_ctx: &egui::Context, token: u32, text: &str, voice: &str, rate: f32) {
+    call_activity(|env, activity| {
+        let text = env.new_string(text)?;
+        let voice = env.new_string(voice)?;
+        env.call_method(
+            activity,
+            jni_str!("speak"),
+            jni_sig!("(ILjava/lang/String;Ljava/lang/String;F)V"),
+            &[
+                JValue::Int(token as jint),
+                JValue::Object(&text),
+                JValue::Object(&voice),
+                JValue::Float(rate),
+            ],
+        )?;
+        Ok(())
+    });
+}
+
+pub fn stop_speaking() {
+    call_activity(|env, activity| {
+        env.call_method(activity, jni_str!("stopSpeaking"), jni_sig!("()V"), &[])?;
+        Ok(())
     });
 }
 
@@ -244,11 +303,13 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeOpenFile<
     _class: JClass<'l>,
     path: JString<'l>,
     name: JString<'l>,
+    location: JString<'l>,
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         push_event(PlatformEvent::OpenFile {
             path: PathBuf::from(path.try_to_string(env)?),
             name: name.try_to_string(env)?,
+            location: location.try_to_string(env)?,
         });
         Ok(())
     })
@@ -269,6 +330,7 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeText<'l>(
             2 => TextPurpose::Page,
             3 => TextPurpose::Note,
             4 => TextPurpose::Field,
+            6 => TextPurpose::Bookmark,
             _ => TextPurpose::LongField,
         };
         push_event(PlatformEvent::Text {
@@ -330,4 +392,49 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeInsets<'l
     if let Some(ctx) = ctx {
         ctx.request_repaint();
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeSpoken<'l>(
+    _env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    token: jint,
+) {
+    push_event(PlatformEvent::Spoken(token as u32));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeSpeechError<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    message: JString<'l>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        push_event(PlatformEvent::SpeechError(message.try_to_string(env)?));
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+/// Una voz por línea: identificador, nombre e idioma, separados por tabulaciones.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeVoices<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    list: JString<'l>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let list = list.try_to_string(env)?;
+        let voices = list.lines().filter_map(|line| {
+            let mut parts = line.split('\t').map(str::to_owned);
+            Some(crate::model::speech::Voice {
+                id: parts.next()?,
+                name: parts.next()?,
+                language: parts.next()?,
+            })
+        });
+        push_event(PlatformEvent::Voices(voices.collect()));
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
 }

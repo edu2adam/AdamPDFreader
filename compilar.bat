@@ -56,7 +56,7 @@ echo   AdamPDFreader %VERSION%
 echo   ------------------------------------------
 echo   1. Windows (Intel y AMD)
 echo   2. Windows ARM
-echo   3. Linux
+echo   3. Linux (instalador .deb y .tar.gz)
 echo   4. Android (APK)
 echo   5. Todos los anteriores
 echo.

@@ -1,6 +1,6 @@
 [package]
 name = "adam-pdf-reader"
-version = "0.3.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Lector de PDF multiplataforma escrito en Rust (Windows, Linux, macOS y Android)"
@@ -17,9 +17,13 @@ name = "AdamPDFreader"
 path = "src/main.rs"
 
 [dependencies]
+# Incluye los íconos de los botones; sin esto dependen de las tipografías del sistema.
+egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hayro = "0.10"
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-normalization = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -52,6 +56,14 @@ jni = "0.22"
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Core",
+    "Media_Playback",
+    "Media_SpeechSynthesis",
+    "Storage_Streams",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

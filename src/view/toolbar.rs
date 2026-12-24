@@ -3,6 +3,7 @@
 use super::{View, theme};
 use crate::controller::{Command, Commands};
 use crate::model::document::OpenDocument;
+use crate::model::layout::Spread;
 use crate::model::navigation::Fit;
 use crate::model::pdf::annotations::{COLORS, Kind};
 use crate::model::themes::{THEMES, Theme, ThemeChoice};
@@ -29,7 +30,7 @@ impl View {
         };
         ui.horizontal(|ui| {
             let sidebar = model.preferences.sidebar;
-            if model.document.is_some()
+            if !model.tabs.is_empty()
                 && ui
                     .selectable_label(sidebar, label("☰", "Páginas"))
                     .on_hover_text("Mostrar u ocultar las miniaturas y el índice (F4)")
@@ -44,6 +45,11 @@ impl View {
             {
                 out.push(Command::PickFile);
             }
+            if model.library.recent().next().is_some() {
+                ui.menu_button("⏷", |ui| recent_menu(ui, model, out))
+                    .response
+                    .on_hover_text("Abiertos hace poco");
+            }
             if (model.is_modified() || self.is_editing_field())
                 && ui
                     .button(label("💾", "Guardar"))
@@ -52,7 +58,7 @@ impl View {
             {
                 out.push(Command::Save);
             }
-            if let Some(document) = &model.document {
+            if let Some(document) = model.tabs.current() {
                 if !narrow {
                     ui.separator();
                     self.page_controls(ui, document, out);
@@ -70,9 +76,19 @@ impl View {
                     out.push(Command::StartPresenting);
                 }
             }
+            // En el teléfono no hay lugar: está en el menú.
+            if !model.tabs.is_empty()
+                && !narrow
+                && ui
+                    .selectable_label(model.reading.is_some(), "🔊")
+                    .on_hover_text("Leer en voz alta desde acá, o lo seleccionado (Ctrl+L)")
+                    .clicked()
+            {
+                out.push(Command::Read);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 main_menu(ui, model, out);
-                if model.document.is_some()
+                if !model.tabs.is_empty()
                     && ui
                         .selectable_label(model.search_open, "🔍")
                         .on_hover_text("Buscar (Ctrl+F)")
@@ -87,7 +103,7 @@ impl View {
                 if model.loading {
                     ui.spinner();
                 }
-                if let Some(document) = &model.document {
+                if let Some(document) = model.tabs.current() {
                     let name = if document.is_modified() {
                         format!("{} (sin guardar)", document.name)
                     } else {
@@ -108,12 +124,13 @@ impl View {
         out: &mut Commands,
     ) {
         let (current, count) = (document.navigation.current_page, document.doc.page_count());
+        let layout = &document.navigation.layout;
         if ui
-            .add_enabled(current > 0, Button::new("⏴"))
+            .add_enabled(layout.step(current, false).is_some(), Button::new("⏴"))
             .on_hover_text("Página anterior")
             .clicked()
         {
-            out.push(Command::GoToPage(current - 1));
+            out.push(Command::StepPage(false));
         }
         let label = (current + 1).to_string();
         if IS_MOBILE {
@@ -139,11 +156,11 @@ impl View {
             ui.label(format!("/ {count}"));
         }
         if ui
-            .add_enabled(current + 1 < count, Button::new("⏵"))
+            .add_enabled(layout.step(current, true).is_some(), Button::new("⏵"))
             .on_hover_text("Página siguiente")
             .clicked()
         {
-            out.push(Command::GoToPage(current + 1));
+            out.push(Command::StepPage(true));
         }
     }
 
@@ -164,6 +181,20 @@ impl View {
             ] {
                 if ui.radio(fit == value, label).clicked() {
                     out.push(Command::SetFit(value));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for (spread, label) in [
+                (Spread::Single, "Una página"),
+                (Spread::Double, "Dos páginas"),
+                (Spread::Book, "Dos páginas, con tapa"),
+            ] {
+                if ui
+                    .radio(document.navigation.spread == spread, label)
+                    .clicked()
+                {
+                    out.push(Command::SetSpread(spread));
                     ui.close();
                 }
             }
@@ -251,13 +282,29 @@ impl View {
     }
 }
 
+fn recent_menu(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
+    ui.set_max_width(320.0);
+    for entry in model.library.recent() {
+        let button = Button::new(&entry.name).truncate();
+        if ui.add(button).on_hover_text(&entry.location).clicked() {
+            out.push(Command::OpenRecent(entry.location.clone()));
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button("Vaciar la lista").clicked() {
+        out.push(Command::ForgetRecent);
+        ui.close();
+    }
+}
+
 /// Icono y nombre de cada forma de anotar.
 fn mark_name(kind: Kind) -> (&'static str, &'static str) {
     match kind {
         Kind::Highlight => ("🖊", "Resaltar"),
         Kind::Underline => ("U\u{332}", "Subrayar"),
         Kind::StrikeOut => ("S\u{336}", "Tachar"),
-        Kind::Note => ("🗨", "Nota"),
+        Kind::Note => ("💬", "Nota"),
     }
 }
 
@@ -309,14 +356,14 @@ fn mark_controls(
     // En el teléfono no hay lugar: están en el menú.
     if !narrow {
         if ui
-            .add_enabled(document.can_undo(), Button::new("↶"))
+            .add_enabled(document.can_undo(), Button::new("↩"))
             .on_hover_text("Deshacer (Ctrl+Z)")
             .clicked()
         {
             out.push(Command::Undo);
         }
         if ui
-            .add_enabled(document.can_redo(), Button::new("↷"))
+            .add_enabled(document.can_redo(), Button::new("↪"))
             .on_hover_text("Rehacer (Ctrl+Y)")
             .clicked()
         {
@@ -327,7 +374,7 @@ fn mark_controls(
 
 fn main_menu(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
     ui.menu_button("⚙", |ui| {
-        if let Some(document) = &model.document {
+        if let Some(document) = model.tabs.current() {
             let modified = document.is_modified();
             if !IS_MOBILE && ui.add_enabled(modified, Button::new("Guardar")).clicked() {
                 out.push(Command::Save);
@@ -343,18 +390,32 @@ fn main_menu(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
             }
             ui.separator();
             if ui
-                .add_enabled(document.can_undo(), Button::new("↶ Deshacer"))
+                .add_enabled(document.can_undo(), Button::new("↩ Deshacer"))
                 .clicked()
             {
                 out.push(Command::Undo);
             }
             if ui
-                .add_enabled(document.can_redo(), Button::new("↷ Rehacer"))
+                .add_enabled(document.can_redo(), Button::new("↪ Rehacer"))
                 .clicked()
             {
                 out.push(Command::Redo);
             }
             ui.separator();
+            let marked = document.is_bookmarked(document.navigation.current_page);
+            let label = if marked {
+                "Quitar el marcador"
+            } else {
+                "Marcar esta página"
+            };
+            if ui.button(label).clicked() {
+                out.push(Command::ToggleBookmark);
+                ui.close();
+            }
+            if ui.button("Leer en voz alta").clicked() {
+                out.push(Command::Read);
+                ui.close();
+            }
             if ui.button("⟳ Girar a la derecha").clicked() {
                 out.push(Command::Rotate(1));
             }

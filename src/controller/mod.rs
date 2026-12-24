@@ -10,26 +10,44 @@
 mod command;
 mod files;
 mod shortcuts;
+mod speech;
+mod tabs;
 
 use crate::model::file::Source;
+use crate::model::library::Library;
 use crate::model::pdf::LinkTarget;
 use crate::model::pdf::annotations::{Annotation, Kind};
 use crate::model::pdf::form::FieldKind;
 use crate::model::preferences::Preferences;
 use crate::model::print::PrintDialog;
-use crate::model::{Leave, Model, NoteEditor, Tool};
+use crate::model::{BookmarkEditor, Model, NoteEditor, Tool};
 use crate::platform::{self, IS_MOBILE, PlatformEvent, TextPurpose};
 use crate::view::{Shown, View};
 pub use command::{Command, Commands};
 use eframe::egui;
 use files::Opener;
 use hayro::hayro_syntax::object::ObjectIdentifier;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use tabs::Memory;
 
 pub struct App {
     model: Model,
     view: View,
+    /// Lo que recuerda la vista de los documentos que no se están viendo.
+    parked: HashMap<egui::Id, View>,
     opener: Opener,
+    /// Protegidos que esperan que se les pida la contraseña.
+    locked: VecDeque<Source>,
+    memory: Memory,
+    /// Número de la última frase que se le pidió a la voz.
+    spoken: u32,
+    /// Preferencias ya guardadas, donde no las guarda la interfaz (Android).
+    saved_preferences: Option<Preferences>,
+    /// Documento que se está guardando con el diálogo del sistema (Android).
+    saving: Option<egui::Id>,
+    /// Reciente que se le pidió al sistema (Android).
+    reopening: Option<String>,
     /// El usuario ya decidió qué hacer con los cambios: se puede cerrar.
     allow_close: bool,
     /// Si la ventana ya estaba en pantalla completa antes de presentar.
@@ -41,28 +59,48 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Vec<PathBuf>) -> Self {
         let ctx = &cc.egui_ctx;
         platform::register_context(ctx);
         // Ctrl +/- se usa para el zoom del documento, no de la interfaz.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         View::set_style(ctx);
 
-        let stored = |key: &str| cc.storage.and_then(|s| s.get_string(key));
+        let folder = platform::data_folder();
+        // En Android la interfaz no guarda nada por su cuenta.
+        let file = match cc.storage {
+            None => preferences_file(),
+            Some(_) => None,
+        };
+        let values: HashMap<String, String> = file
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default();
+        let stored = |key: &str| match cc.storage {
+            Some(storage) => storage.get_string(key),
+            None => values.get(key).cloned(),
+        };
         let preferences = Preferences::load(stored, !IS_MOBILE);
         View::set_theme(ctx, preferences.theme);
         let tool = if IS_MOBILE { Tool::Hand } else { Tool::Select };
 
         let mut app = Self {
-            model: Model::new(preferences, tool),
+            saved_preferences: cc.storage.is_none().then(|| preferences.clone()),
+            model: Model::new(preferences, Library::open(folder), tool),
             view: View::default(),
+            parked: HashMap::new(),
             opener: Opener::default(),
+            locked: VecDeque::new(),
+            memory: Memory::default(),
+            spoken: 0,
+            saving: None,
+            reopening: None,
             allow_close: false,
             was_fullscreen: false,
             asked_field: None,
             last_wheel: 0.0,
         };
-        if let Some(path) = initial {
+        for path in initial {
             app.open_path(ctx, &path);
         }
         app
@@ -81,8 +119,11 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
             self.back(ctx);
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(path) = dropped {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
+        });
+        for path in dropped {
             self.open_path(ctx, &path);
         }
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -90,24 +131,24 @@ impl App {
             self.finish_field(ctx);
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && self.model.is_modified()
+            && self.model.tabs.iter().any(|d| d.is_modified())
             && !self.allow_close
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.stop_presenting(ctx);
-            self.model.leaving = Some(Leave::Close);
+            self.close_app(ctx);
         }
     }
 
     fn handle_platform_event(&mut self, ctx: &egui::Context, event: PlatformEvent) {
         match event {
-            PlatformEvent::OpenFile { path, name } => {
-                self.model.password = None;
-                self.request_open(ctx, Source::new(path, name));
-            }
+            PlatformEvent::OpenFile {
+                path,
+                name,
+                location,
+            } => self.open(ctx, Source::new(path, name, location), String::new()),
             PlatformEvent::Text { purpose, value } => match purpose {
                 TextPurpose::Search => {
-                    if let Some(document) = &mut self.model.document {
+                    if let Some(document) = self.model.tabs.current_mut() {
                         document.search.input = value;
                         document.start_search();
                     }
@@ -118,9 +159,13 @@ impl App {
                     self.execute(ctx, Command::TypeNote(value));
                     self.execute(ctx, Command::SubmitNote);
                 }
+                TextPurpose::Bookmark => {
+                    self.execute(ctx, Command::TypeBookmark(value));
+                    self.execute(ctx, Command::SubmitBookmark);
+                }
                 TextPurpose::Field | TextPurpose::LongField => {
                     if let Some(widget) = self.asked_field.take()
-                        && let Some(document) = &self.model.document
+                        && let Some(document) = self.model.tabs.current()
                         && let Some(field) = document.field(widget)
                     {
                         let group = field.group;
@@ -130,8 +175,11 @@ impl App {
             },
             PlatformEvent::Back => self.back(ctx),
             PlatformEvent::Saved => {
-                if let Some(document) = &mut self.model.document {
-                    document.mark_saved();
+                let saved = self.saving.take();
+                for document in self.model.tabs.iter_mut() {
+                    if Some(document.id()) == saved {
+                        document.mark_saved();
+                    }
                 }
                 self.notify(ctx, "Copia guardada");
                 self.leave(ctx);
@@ -142,12 +190,18 @@ impl App {
                     dialog.printers = Some(printers);
                 }
             }
+            event @ (PlatformEvent::Voices(_)
+            | PlatformEvent::Spoken(_)
+            | PlatformEvent::SpeechError(_)) => self.handle_speech_event(event),
             PlatformEvent::Printing => self.notify(ctx, "Imprimiendo…"),
             PlatformEvent::Printed(Ok(())) => self.notify(ctx, "Enviado a la impresora"),
             PlatformEvent::Printed(Err(message)) => {
                 self.model.error = Some(("No se pudo imprimir", message));
             }
             PlatformEvent::Error(message) => {
+                if let Some(location) = self.reopening.take() {
+                    self.model.library.hide(&location);
+                }
                 self.model.error = Some(("Hubo un problema", message));
             }
         }
@@ -164,19 +218,23 @@ impl App {
         } else if model.show_about {
             model.show_about = false;
         } else if model.leaving.is_some() {
-            model.leaving = None;
+            self.cancel_leaving();
         } else if model.password.is_some() {
-            model.password = None;
+            self.close_password();
         } else if model.print.is_some() {
             model.print = None;
         } else if !IS_MOBILE && model.note.is_some() {
             // En Android la nota se escribe en un diálogo del sistema.
             model.note = None;
+        } else if !IS_MOBILE && model.bookmark.is_some() {
+            model.bookmark = None;
         } else if model.presenting {
             self.execute(ctx, Command::StopPresenting);
+        } else if model.reading.is_some() {
+            self.stop_reading();
         } else if model.search_open {
             self.execute(ctx, Command::CloseSearch);
-        } else if IS_MOBILE && model.preferences.sidebar && model.document.is_some() {
+        } else if IS_MOBILE && model.preferences.sidebar && !model.tabs.is_empty() {
             model.preferences.sidebar = false;
         } else {
             platform::send_to_background();
@@ -198,7 +256,25 @@ impl App {
 
     fn execute(&mut self, ctx: &egui::Context, command: Command) {
         match command {
-            Command::PickFile => self.pick_file(ctx),
+            Command::PickFile => self.pick_files(ctx),
+            Command::OpenRecent(location) => self.open_recent(ctx, &location),
+            Command::ForgetRecent => self.model.library.hide_all(),
+            Command::ActivateTab(index) => self.change_tabs(ctx, |tabs| tabs.activate(index)),
+            Command::CloseTab(index) => self.close_tab(ctx, index),
+            Command::NextTab(forward) => self.change_tabs(ctx, |tabs| tabs.step(forward)),
+            Command::EditBookmark(page) => self.edit_bookmark(page),
+            Command::Escape if self.model.reading.is_some() && !self.model.search_open => {
+                self.stop_reading();
+            }
+            Command::Read
+            | Command::ReadFrom(..)
+            | Command::PauseReading(_)
+            | Command::StopReading
+            | Command::NextSentence
+            | Command::PreviousSentence
+            | Command::SetRate(_)
+            | Command::SetVoice(_) => self.execute_reading(ctx, command),
+            Command::CancelPassword => self.close_password(),
             Command::Save => {
                 self.save(ctx, false);
             }
@@ -209,7 +285,7 @@ impl App {
             Command::SubmitPrint => self.print(ctx),
             Command::AddNote(page, x, y) => {
                 let color = self.model.preferences.color;
-                if let Some(document) = &self.model.document {
+                if let Some(document) = self.model.tabs.current() {
                     if document.doc.is_encrypted() {
                         // Mejor avisar antes de que escriba la nota.
                         let message = "Este PDF está protegido: se puede resaltar, subrayar y \
@@ -222,7 +298,7 @@ impl App {
                 }
             }
             Command::EditNote(page, x, y) => {
-                let document = self.model.document.as_ref();
+                let document = self.model.tabs.current();
                 let found = document.and_then(|d| d.annotation_at(page, x, y)).cloned();
                 if let Some(annotation) = found {
                     self.edit_note(annotation, false);
@@ -240,11 +316,17 @@ impl App {
                     self.leave(ctx);
                 }
             }
-            Command::LeaveDiscarding => self.leave(ctx),
+            Command::LeaveDiscarding => {
+                if let Some(document) = self.model.tabs.current_mut() {
+                    document.abandoned = true;
+                }
+                self.leave(ctx);
+            }
+            Command::CancelLeaving => self.cancel_leaving(),
             Command::StartPresenting => self.start_presenting(ctx),
             Command::StopPresenting => {
                 self.stop_presenting(ctx);
-                if let Some(document) = &mut self.model.document {
+                if let Some(document) = self.model.tabs.current_mut() {
                     document.go_to_page(document.navigation.current_page);
                 }
             }
@@ -274,7 +356,6 @@ impl App {
                     prompt.input = text;
                 }
             }
-            Command::CancelPassword => model.password = None,
             Command::ChangePrint(dialog) => model.print = Some(dialog),
             Command::CancelPrint => model.print = None,
             Command::TypeNote(text) => {
@@ -283,12 +364,17 @@ impl App {
                 }
             }
             Command::CancelNote => model.note = None,
+            Command::TypeBookmark(title) => {
+                if let Some(editor) = &mut model.bookmark {
+                    editor.title = title;
+                }
+            }
+            Command::CancelBookmark => model.bookmark = None,
             Command::SetMark(kind) => {
                 model.preferences.mark = kind;
                 // Si se la elige es para usarla.
                 model.tool = Tool::Mark;
             }
-            Command::CancelLeaving => model.leaving = None,
             Command::DismissError => model.error = None,
             Command::ShowAbout(show) => model.show_about = show,
             Command::SetTool(tool) => model.tool = tool,
@@ -304,7 +390,7 @@ impl App {
     /// Órdenes sobre el documento abierto; sin documento no hacen nada.
     fn execute_on_document(&mut self, ctx: &egui::Context, command: Command) {
         let model = &mut self.model;
-        let Some(document) = &mut model.document else {
+        let Some(document) = model.tabs.current_mut() else {
             return;
         };
         let color = model.preferences.color;
@@ -341,6 +427,35 @@ impl App {
             Command::ZoomStep(closer) => document.navigation.zoom_step(closer),
             Command::ZoomAt(factor, focus) => document.navigation.zoom_at(factor, focus),
             Command::SetFit(fit) => document.navigation.fit = fit,
+            Command::SetSpread(spread) => document.navigation.set_spread(spread),
+            Command::StepPage(forward) => {
+                if let Some(page) = document.navigation.layout.step(current, forward) {
+                    document.go_to_page(page);
+                }
+            }
+
+            Command::ToggleBookmark => {
+                document.toggle_bookmark(current);
+                let text = if document.is_bookmarked(current) {
+                    "Página marcada"
+                } else {
+                    "Marcador quitado"
+                };
+                self.notify(ctx, text);
+                return;
+            }
+            Command::RemoveBookmark(page) => document.bookmarks.retain(|b| b.page != page),
+            Command::SubmitBookmark => {
+                if let Some(editor) = model.bookmark.take() {
+                    let title = editor.title.trim();
+                    let mut marks = document.bookmarks.iter_mut();
+                    if let Some(mark) = marks.find(|b| b.page == editor.page)
+                        && !title.is_empty()
+                    {
+                        mark.title = title.to_owned();
+                    }
+                }
+            }
             Command::Rotate(turns) => document.navigation.rotate(turns),
 
             Command::OpenSearch => {
@@ -413,6 +528,22 @@ impl App {
             // Ya se ejecutaron antes. Se nombran una por una para que, al agregar una orden
             // nueva, el compilador avise si falta decidir qué hace.
             Command::PickFile
+            | Command::Read
+            | Command::ReadFrom(..)
+            | Command::PauseReading(_)
+            | Command::StopReading
+            | Command::NextSentence
+            | Command::PreviousSentence
+            | Command::SetRate(_)
+            | Command::SetVoice(_)
+            | Command::OpenRecent(_)
+            | Command::ForgetRecent
+            | Command::ActivateTab(_)
+            | Command::CloseTab(_)
+            | Command::NextTab(_)
+            | Command::EditBookmark(_)
+            | Command::TypeBookmark(_)
+            | Command::CancelBookmark
             | Command::Save
             | Command::SaveAs
             | Command::Print
@@ -451,13 +582,16 @@ impl App {
 
     /// Abre el teclado del sistema; la respuesta llega como `PlatformEvent::Text`.
     fn ask_text(&self, purpose: TextPurpose) {
-        let document = self.model.document.as_ref();
+        let document = self.model.tabs.current();
         let (title, initial) = match purpose {
             TextPurpose::Search => ("Buscar", document.map_or("", |d| &d.search.input)),
             TextPurpose::Password => ("Contraseña del PDF", ""),
             TextPurpose::Page => ("Ir a la página", ""),
             // Estos tienen su propio pedido, porque hace falta saber de cuál se trata.
-            TextPurpose::Note | TextPurpose::Field | TextPurpose::LongField => return,
+            TextPurpose::Note
+            | TextPurpose::Field
+            | TextPurpose::LongField
+            | TextPurpose::Bookmark => return,
         };
         platform::ask_text(purpose, title, initial);
     }
@@ -474,8 +608,21 @@ impl App {
         });
     }
 
+    fn edit_bookmark(&mut self, page: usize) {
+        let document = self.model.tabs.current();
+        let mark = document.and_then(|d| d.bookmarks.iter().find(|b| b.page == page));
+        let Some(mark) = mark else { return };
+        if IS_MOBILE {
+            platform::ask_text(TextPurpose::Bookmark, "Nombre del marcador", &mark.title);
+        }
+        self.model.bookmark = Some(BookmarkEditor {
+            page,
+            title: mark.title.clone(),
+        });
+    }
+
     fn ask_field(&mut self, widget: ObjectIdentifier) {
-        let document = self.model.document.as_ref();
+        let document = self.model.tabs.current();
         let Some(field) = document.and_then(|d| d.field(widget)) else {
             return;
         };
@@ -502,7 +649,7 @@ impl App {
     /// Aplica ya mismo lo que se estaba escribiendo en un campo.
     fn finish_field(&mut self, ctx: &egui::Context) {
         let mut out = Commands::default();
-        if let Some(document) = &self.model.document {
+        if let Some(document) = self.model.tabs.current() {
             self.view.finish_field(document, &mut out);
         }
         self.execute_all(ctx, out);
@@ -511,7 +658,7 @@ impl App {
     // --- Imprimir ------------------------------------------------------------------------
 
     fn start_printing(&mut self, ctx: &egui::Context) {
-        if self.model.document.is_none() {
+        if self.model.tabs.is_empty() {
             return;
         }
         if platform::OWN_PRINT_DIALOG {
@@ -523,7 +670,7 @@ impl App {
     }
 
     fn print(&mut self, ctx: &egui::Context) {
-        let Some(document) = &mut self.model.document else {
+        let Some(document) = self.model.tabs.current_mut() else {
             return;
         };
         let mut settings = None;
@@ -550,7 +697,8 @@ impl App {
     // --- Presentación --------------------------------------------------------------------
 
     fn start_presenting(&mut self, ctx: &egui::Context) {
-        if let Some(document) = &mut self.model.document {
+        self.stop_reading();
+        if let Some(document) = self.model.tabs.current_mut() {
             document.selection = None;
             self.view.presentation_started(ctx.input(|i| i.time));
             self.model.presenting = true;
@@ -571,7 +719,7 @@ impl App {
 
     /// Incorpora lo que terminaron los hilos de fondo.
     fn receive(&mut self, ctx: &egui::Context) {
-        if let Some(document) = &mut self.model.document {
+        if let Some(document) = self.model.tabs.current_mut() {
             self.view.textures.begin_frame(ctx, document.take_images());
             document.receive_texts();
         }
@@ -587,11 +735,11 @@ impl App {
         self.view.bars(ui, &self.model, out);
         // Recién ahora se sabe cuánto lugar queda para las páginas.
         let (room, now) = (ui.available_rect_before_wrap().size(), ui.input(|i| i.time));
-        if let Some(document) = &mut self.model.document {
+        if let Some(document) = self.model.tabs.current_mut() {
             document.arrange(room, now);
         }
         let shown = self.view.center(ui, &self.model, out);
-        if let (Some(document), Some(shown)) = (&mut self.model.document, shown) {
+        if let (Some(document), Some(shown)) = (self.model.tabs.current_mut(), shown) {
             let Shown {
                 offset,
                 current_page,
@@ -607,14 +755,32 @@ impl App {
     /// Dibuja la presentación a pantalla completa.
     fn draw_presentation(&mut self, ui: &mut egui::Ui, out: &mut Commands) {
         self.view.presentation(ui, &self.model, out);
-        if let Some(document) = &mut self.model.document {
+        if let Some(document) = self.model.tabs.current_mut() {
             document.request_texts([document.navigation.current_page]);
         }
     }
 
+    /// Guarda las preferencias que cambiaron, donde no lo hace la interfaz.
+    fn save_preferences(&mut self) {
+        let current = &self.model.preferences;
+        if self.saved_preferences.as_ref().is_none_or(|p| p == current) {
+            return;
+        }
+        let mut values = HashMap::new();
+        current.store(|key, value| {
+            values.insert(key.to_owned(), value);
+        });
+        if let (Some(file), Ok(text)) = (preferences_file(), serde_json::to_vec(&values))
+            && let Err(e) = crate::model::file::write_file(&file, &text)
+        {
+            log::warn!("No se pudieron guardar las preferencias: {e}");
+        }
+        self.saved_preferences = Some(current.clone());
+    }
+
     /// Pide a los hilos los dibujos que faltaron en este cuadro.
     fn request_images(&mut self, ctx: &egui::Context) {
-        if let Some(document) = &self.model.document {
+        if let Some(document) = self.model.tabs.current() {
             document.request_images(self.view.textures.end_frame());
             // Mientras se busca, la barra muestra el avance.
             if document.search.pending_from.is_some() {
@@ -624,7 +790,26 @@ impl App {
     }
 }
 
+/// Archivo de preferencias, para los sistemas en los que no las guarda la interfaz.
+fn preferences_file() -> Option<PathBuf> {
+    Some(platform::data_folder()?.join("preferencias.json"))
+}
+
 impl eframe::App for App {
+    /// También se llama con la ventana minimizada, cuando no hay nada que dibujar: así la
+    /// lectura en voz alta sigue.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.model.reading.is_some() {
+            for event in platform::drain_events() {
+                self.handle_platform_event(ctx, event);
+            }
+            if let Some(document) = self.model.tabs.current_mut() {
+                document.receive_texts();
+            }
+            self.keep_reading(ctx);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
@@ -645,6 +830,13 @@ impl eframe::App for App {
             self.execute_all(&ctx, commands);
             ctx.request_repaint();
         }
+        self.remember_when_settled(&ctx);
+        self.save_preferences();
+    }
+
+    fn on_exit(&mut self) {
+        self.stop_reading();
+        self.remember();
     }
 
     /// Preferencias que se recuerdan entre sesiones.

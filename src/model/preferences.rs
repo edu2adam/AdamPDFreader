@@ -1,6 +1,7 @@
 //! Preferencias que se recuerdan entre sesiones.
 
 use super::pdf::annotations::{COLORS, Kind};
+use super::speech::{MAX_RATE, MIN_RATE};
 use super::themes::ThemeChoice;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -11,6 +12,10 @@ pub struct Preferences {
     pub color: usize,
     /// Qué hace la herramienta de anotar.
     pub mark: Kind,
+    /// Velocidad de la lectura en voz alta.
+    pub rate: f32,
+    /// Voz elegida; vacío es la que corresponda al idioma del documento.
+    pub voice: String,
     pub theme: ThemeChoice,
 }
 
@@ -27,6 +32,11 @@ impl Preferences {
                 .into_iter()
                 .find(|k| mark.as_deref() == Some(k.subtype()))
                 .unwrap_or(Kind::Highlight),
+            rate: get("velocidad")
+                .and_then(|r| r.parse().ok())
+                .filter(|r: &f32| (MIN_RATE..=MAX_RATE).contains(r))
+                .unwrap_or(1.0),
+            voice: get("voz").unwrap_or_default(),
             theme: ThemeChoice::from_id(theme.as_deref().unwrap_or_default()),
         }
     }
@@ -35,6 +45,8 @@ impl Preferences {
     pub fn store(&self, mut set: impl FnMut(&str, String)) {
         set("miniaturas", if self.sidebar { "si" } else { "no" }.into());
         set("color", self.color.to_string());
+        set("velocidad", self.rate.to_string());
+        set("voz", self.voice.clone());
         set("anotar", self.mark.subtype().into());
         set("tema", self.theme.id().into());
     }
@@ -52,6 +64,8 @@ mod tests {
                 sidebar: false,
                 color: 2,
                 mark: Kind::Underline,
+                rate: 1.25,
+                voice: "una\tvoz".into(),
                 theme: ThemeChoice::from_id(id),
             };
             let mut saved = HashMap::new();

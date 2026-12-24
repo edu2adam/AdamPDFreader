@@ -4,6 +4,7 @@
 //! agregar una función alcanza con sumar una orden acá, ejecutarla en `App::execute` y
 //! emitirla desde donde corresponda.
 
+use crate::model::layout::Spread;
 use crate::model::navigation::Fit;
 use crate::model::pdf::annotations::{Annotation, Kind};
 use crate::model::pdf::{Destination, LinkTarget};
@@ -18,6 +19,13 @@ use hayro::hayro_syntax::object::ObjectIdentifier;
 pub enum Command {
     // Archivo
     PickFile,
+    /// Vuelve a abrir uno de los recientes, por su ubicación.
+    OpenRecent(String),
+    ForgetRecent,
+    ActivateTab(usize),
+    CloseTab(usize),
+    /// Pasa a la pestaña siguiente (`true`) o a la anterior.
+    NextTab(bool),
     /// Guarda en el mismo archivo.
     Save,
     /// Guarda con otro nombre.
@@ -51,8 +59,21 @@ pub enum Command {
     /// Multiplica el zoom dejando fijo un punto de la vista.
     ZoomAt(f32, Vec2),
     SetFit(Fit),
+    SetSpread(Spread),
+    /// Página siguiente (`true`) o anterior; de a dos si se ven de a dos.
+    StepPage(bool),
     /// Cuartos de vuelta en sentido horario.
     Rotate(u8),
+
+    // Marcadores
+    /// Marca la página que se está viendo, o le quita la marca.
+    ToggleBookmark,
+    RemoveBookmark(usize),
+    /// Empieza a cambiarle el nombre al marcador de esa página.
+    EditBookmark(usize),
+    TypeBookmark(String),
+    SubmitBookmark,
+    CancelBookmark,
 
     // Búsqueda
     OpenSearch,
@@ -87,6 +108,19 @@ pub enum Command {
     Undo,
     Redo,
 
+    // Lectura en voz alta
+    /// Empieza a leer, o pausa y sigue si ya estaba leyendo.
+    Read,
+    /// Lee desde ese punto de la página.
+    ReadFrom(usize, f32, f32),
+    PauseReading(bool),
+    StopReading,
+    NextSentence,
+    PreviousSentence,
+    SetRate(f32),
+    /// Identificador de la voz; vacío para elegirla según el idioma.
+    SetVoice(String),
+
     // Presentación
     StartPresenting,
     StopPresenting,
@@ -105,7 +139,8 @@ pub enum Command {
     ToggleFullscreen,
     ShowAbout(bool),
     DismissError,
-    /// Escape: cierra la búsqueda o, si no hay, quita la selección.
+    /// Escape: cierra la búsqueda; si no hay, termina la lectura en voz alta; y si
+    /// tampoco, quita la selección.
     Escape,
     /// Pedir un texto con el teclado del sistema (Android).
     AskText(TextPurpose),

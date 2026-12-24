@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -18,6 +19,9 @@ import android.print.PrintDocumentAdapter;
 import android.print.PrintDocumentInfo;
 import android.print.PrintManager;
 import android.provider.OpenableColumns;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.text.InputType;
 import android.view.View;
 import android.view.WindowInsets;
@@ -35,6 +39,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Lo mínimo que hay que hacer del lado de Java: elegir archivos, recibir "Abrir con…",
@@ -56,11 +63,14 @@ public class MainActivity extends NativeActivity {
     private static final int PURPOSE_NOTE = 3;
     private static final int PURPOSE_LONG_FIELD = 5;
 
-    private static native void nativeOpenFile(String path, String name);
+    private static native void nativeOpenFile(String path, String name, String location);
     private static native void nativeText(int purpose, String value);
     private static native void nativeBack();
     private static native void nativeSaved();
     private static native void nativeError(String message);
+    private static native void nativeSpoken(int token);
+    private static native void nativeSpeechError(String message);
+    private static native void nativeVoices(String list);
     private static native void nativeInsets(int left, int top, int right, int bottom);
 
     @Override
@@ -197,11 +207,31 @@ public class MainActivity extends NativeActivity {
                     }
                     copy(in, out);
                 }
-                nativeOpenFile(target.getAbsolutePath(), name);
+                nativeOpenFile(target.getAbsolutePath(), name, keepAccess(uri));
             } catch (IOException | RuntimeException e) {
                 nativeError("No se pudo leer el documento: " + e.getMessage());
             }
         }).start();
+    }
+
+    /**
+     * Pide conservar el permiso de lectura para poder reabrirlo otro día desde "Recientes".
+     * Devuelve la dirección, o "" si no se puede (suele pasar con lo que envían otras
+     * aplicaciones).
+     */
+    private String keepAccess(Uri uri) {
+        try {
+            getContentResolver().takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            return uri.toString();
+        } catch (SecurityException e) {
+            for (UriPermission kept : getContentResolver().getPersistedUriPermissions()) {
+                if (kept.isReadPermission() && kept.getUri().equals(uri)) {
+                    return uri.toString();
+                }
+            }
+            return "";
+        }
     }
 
     private String displayName(Uri uri) {
@@ -229,6 +259,11 @@ public class MainActivity extends NativeActivity {
                 nativeError("Este dispositivo no tiene un selector de archivos.");
             }
         });
+    }
+
+    /** Vuelve a abrir un documento de la lista de recientes. */
+    public void reopenFile(String location) {
+        runOnUiThread(() -> importFile(Uri.parse(location)));
     }
 
     /** `path` es siempre pendingSave(); se recibe para que quede claro en Rust. */
@@ -328,6 +363,105 @@ public class MainActivity extends NativeActivity {
                         ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
                                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         : View.SYSTEM_UI_FLAG_VISIBLE);
+            }
+        });
+    }
+
+    // --- Voz ---
+
+    private TextToSpeech speech;
+
+    /** Prepara el motor de voz, que tarda un momento, e informa qué voces tiene. */
+    public void findVoices() {
+        runOnUiThread(() -> {
+            if (speech != null) {
+                reportVoices();
+                return;
+            }
+            speech = new TextToSpeech(this, status -> runOnUiThread(() -> {
+                if (status != TextToSpeech.SUCCESS) {
+                    speech = null;
+                    nativeVoices("");
+                    return;
+                }
+                speech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String id) {
+                    }
+
+                    @Override
+                    public void onDone(String id) {
+                        nativeSpoken(Integer.parseInt(id));
+                    }
+
+                    @Override
+                    @SuppressWarnings("deprecation")
+                    public void onError(String id) {
+                        nativeSpeechError("El motor de voz del teléfono dio un error.");
+                    }
+                });
+                reportVoices();
+            }));
+        });
+    }
+
+    private void reportVoices() {
+        List<String> lines = new ArrayList<>();
+        Set<Voice> voices = null;
+        try {
+            voices = speech.getVoices();
+        } catch (RuntimeException e) {
+            // Hay motores que fallan al listarlas, pero igual hablan.
+        }
+        if (voices != null) {
+            for (Voice voice : voices) {
+                // Las que usan internet mandarían el texto del documento a otra empresa.
+                if (!voice.isNetworkConnectionRequired() && !voice.getFeatures().contains(
+                        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                    String language = voice.getLocale().toLanguageTag();
+                    lines.add(voice.getName() + "\t" + voice.getLocale().getDisplayName()
+                            + " (" + voice.getName() + ")\t" + language);
+                }
+            }
+        }
+        java.util.Collections.sort(lines);
+        if (lines.isEmpty()) {
+            lines.add("\tVoz del teléfono\t"
+                    + java.util.Locale.getDefault().toLanguageTag());
+        }
+        nativeVoices(String.join("\n", lines));
+    }
+
+    public void speak(int token, String text, String name, float rate) {
+        runOnUiThread(() -> {
+            if (speech == null) {
+                nativeSpeechError("El motor de voz no está listo.");
+                return;
+            }
+            // Con la pantalla apagada Android frena la aplicación y se cortaría.
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            Voice current = speech.getVoice();
+            if (!name.isEmpty() && (current == null || !name.equals(current.getName()))) {
+                for (Voice voice : speech.getVoices()) {
+                    if (voice.getName().equals(name)) {
+                        speech.setVoice(voice);
+                    }
+                }
+            }
+            speech.setSpeechRate(rate);
+            int result = speech.speak(
+                    text, TextToSpeech.QUEUE_FLUSH, null, String.valueOf(token));
+            if (result != TextToSpeech.SUCCESS) {
+                nativeSpeechError("El motor de voz del teléfono no respondió.");
+            }
+        });
+    }
+
+    public void stopSpeaking() {
+        runOnUiThread(() -> {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (speech != null) {
+                speech.stop();
             }
         });
     }

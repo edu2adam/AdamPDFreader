@@ -3,7 +3,7 @@
 use super::View;
 use crate::controller::{Command, Commands};
 use crate::model::print::{PrintDialog, Range, parse_pages};
-use crate::model::{Model, NoteEditor, PasswordPrompt};
+use crate::model::{BookmarkEditor, Model, NoteEditor, PasswordPrompt};
 use crate::platform::{IS_MOBILE, TextPurpose};
 use eframe::egui::{self, Key, Modifiers, vec2};
 
@@ -18,11 +18,17 @@ impl View {
         {
             note(ctx, editor, out);
         }
-        if let (Some(dialog), Some(document)) = (&model.print, &model.document) {
+        if let Some(editor) = &model.bookmark
+            && !IS_MOBILE
+        {
+            bookmark(ctx, editor, out);
+        }
+        if let (Some(dialog), Some(document)) = (&model.print, model.tabs.current()) {
             print(ctx, dialog, document.doc.page_count(), out);
         }
         if model.leaving.is_some() && model.error.is_none() {
-            unsaved(ctx, out);
+            let name = model.tabs.current().map_or("", |d| &d.name);
+            unsaved(ctx, name, out);
         }
         if let Some((title, message)) = &model.error {
             let modal = egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
@@ -237,11 +243,43 @@ fn print(ctx: &egui::Context, dialog: &PrintDialog, count: usize, out: &mut Comm
     }
 }
 
-fn unsaved(ctx: &egui::Context, out: &mut Commands) {
+fn bookmark(ctx: &egui::Context, editor: &BookmarkEditor, out: &mut Commands) {
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::unique("bookmark")).show(ctx, |ui| {
+        ui.set_width(320.0);
+        ui.heading("Nombre del marcador");
+        ui.add_space(6.0);
+        let mut title = editor.title.clone();
+        let edit = ui.add(egui::TextEdit::singleline(&mut title).desired_width(f32::INFINITY));
+        if edit.changed() {
+            out.push(Command::TypeBookmark(title));
+        }
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            answer = Some(Command::SubmitBookmark);
+        } else if ui.memory(|m| m.focused().is_none()) {
+            edit.request_focus();
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Aceptar").clicked() {
+                answer = Some(Command::SubmitBookmark);
+            }
+            if ui.button("Cancelar").clicked() {
+                answer = Some(Command::CancelBookmark);
+            }
+        });
+    });
+    let closed = modal.should_close().then_some(Command::CancelBookmark);
+    if let Some(command) = answer.or(closed) {
+        out.push(command);
+    }
+}
+
+fn unsaved(ctx: &egui::Context, name: &str, out: &mut Commands) {
     let modal = egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
         ui.set_width(330.0);
         ui.heading("Hay cambios sin guardar");
-        ui.label("¿Querés guardarlos antes de seguir?");
+        ui.label(format!("{name}: ¿querés guardarlos antes de cerrar?"));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let mut answer = None;
@@ -268,7 +306,7 @@ fn about(ctx: &egui::Context, model: &Model, out: &mut Commands) {
     let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
         ui.set_width(340.0);
         ui.heading(format!("{} {}", crate::APP_NAME, env!("CARGO_PKG_VERSION")));
-        if let Some(document) = &model.document {
+        if let Some(document) = model.tabs.current() {
             let doc = &document.doc;
             ui.add_space(6.0);
             egui::Grid::new("info").num_columns(2).show(ui, |ui| {

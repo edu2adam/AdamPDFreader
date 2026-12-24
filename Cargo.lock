@@ -120,10 +120,11 @@ dependencies = [
 
 [[package]]
 name = "adam-pdf-reader"
-version = "0.3.1"
+version = "0.5.0"
 dependencies = [
  "android_logger",
  "eframe",
+ "egui",
  "env_logger",
  "flate2",
  "hayro",
@@ -134,8 +135,10 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "rfd",
+ "serde",
  "serde_json",
  "unicode-normalization",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
  "winresource",

@@ -3,6 +3,13 @@
 
     <!-- No se pide ningún permiso: los PDF llegan por el selector del sistema. -->
 
+    <!-- Desde Android 11 hay que declarar que se usa el motor de voz del sistema. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"

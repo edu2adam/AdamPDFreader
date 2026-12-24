@@ -1,10 +1,10 @@
 //! Abrir y guardar archivos.
 
 use super::App;
+use crate::model::PasswordPrompt;
 use crate::model::document::OpenDocument;
-use crate::model::file::{Source, stamp, write_file};
+use crate::model::file::{self, Source, stamp, write_file};
 use crate::model::pdf::{Document, OpenError};
-use crate::model::{Leave, PasswordPrompt, SidebarTab};
 use crate::platform::{self, IS_MOBILE, TextPurpose};
 use eframe::egui;
 use std::path::Path;
@@ -13,17 +13,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// Un archivo que se terminó de leer y analizar, bien o mal.
 pub struct Opened {
-    id: u64,
     source: Source,
     result: Result<Document, OpenError>,
 }
 
-/// Abre los archivos en otro hilo, para no congelar la ventana.
+/// Abre los archivos en otros hilos, para no congelar la ventana.
 pub struct Opener {
     sender: Sender<Opened>,
     receiver: Receiver<Opened>,
-    /// Número de la última apertura pedida; las anteriores se ignoran al terminar.
-    last_id: u64,
+    /// Cuántos se están abriendo.
+    pending: usize,
 }
 
 impl Default for Opener {
@@ -32,15 +31,15 @@ impl Default for Opener {
         Self {
             sender,
             receiver,
-            last_id: 0,
+            pending: 0,
         }
     }
 }
 
 impl Opener {
     fn start(&mut self, ctx: &egui::Context, mut source: Source, password: String) {
-        self.last_id += 1;
-        let (id, sender, ctx) = (self.last_id, self.sender.clone(), ctx.clone());
+        self.pending += 1;
+        let (sender, ctx) = (self.sender.clone(), ctx.clone());
         std::thread::spawn(move || {
             if source.data.is_none() {
                 source.stamp = stamp(&source.path);
@@ -60,17 +59,20 @@ impl Opener {
                 }
                 Err(e) => Err(OpenError::Other(format!("No se pudo leer el archivo: {e}"))),
             };
-            let _ = sender.send(Opened { id, source, result });
+            let _ = sender.send(Opened { source, result });
             ctx.request_repaint();
         });
     }
 
-    /// La última apertura pedida, si ya terminó.
-    pub fn finished(&self) -> Option<Opened> {
-        self.receiver
-            .try_iter()
-            .filter(|opened| opened.id == self.last_id)
-            .last()
+    /// Uno que se terminó de abrir, si hay.
+    pub fn finished(&mut self) -> Option<Opened> {
+        let opened = self.receiver.try_recv().ok()?;
+        self.pending -= 1;
+        Some(opened)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.pending > 0
     }
 }
 
@@ -80,60 +82,85 @@ impl App {
             || path.display().to_string(),
             |n| n.to_string_lossy().into(),
         );
-        self.request_open(ctx, Source::new(path.to_owned(), name));
-    }
-
-    /// Abre un documento nuevo, preguntando antes si hay cambios sin guardar.
-    pub(super) fn request_open(&mut self, ctx: &egui::Context, source: Source) {
-        self.stop_presenting(ctx);
-        if self.model.is_modified() {
-            self.model.leaving = Some(Leave::Open(source));
-        } else {
-            self.open(ctx, source, String::new());
-        }
+        let location = file::location(path);
+        self.open(
+            ctx,
+            Source::new(path.to_owned(), name, location),
+            String::new(),
+        );
     }
 
     /// Lee y analiza el archivo en otro hilo, para no congelar la ventana.
-    fn open(&mut self, ctx: &egui::Context, source: Source, password: String) {
+    pub(super) fn open(&mut self, ctx: &egui::Context, source: Source, password: String) {
         self.model.loading = true;
         self.model.error = None;
         self.opener.start(ctx, source, password);
     }
 
-    pub(super) fn pick_file(&mut self, ctx: &egui::Context) {
-        if let Some(path) = platform::pick_file() {
+    pub(super) fn pick_files(&mut self, ctx: &egui::Context) {
+        for path in platform::pick_files() {
             self.open_path(ctx, &path);
         }
     }
 
+    /// Vuelve a abrir uno de los recientes.
+    pub(super) fn open_recent(&mut self, ctx: &egui::Context, location: &str) {
+        if let Some(path) = platform::reopen(location) {
+            self.open_path(ctx, &path);
+        } else {
+            self.reopening = Some(location.to_owned());
+        }
+    }
+
     pub(super) fn finish_open(&mut self, ctx: &egui::Context, opened: Opened) {
-        self.model.loading = false;
-        match opened.result {
+        self.model.loading = self.opener.is_busy();
+        let Opened { source, result } = opened;
+        let prompted = self
+            .model
+            .password
+            .as_ref()
+            .is_some_and(|p| p.source.path == source.path);
+        match result {
             Ok(doc) => {
-                self.model.password = None;
-                self.model.search_open = false;
-                self.model.sidebar_tab = SidebarTab::Pages;
-                let Source { path, stamp, .. } = opened.source;
-                self.model.document = Some(OpenDocument::new(Arc::new(doc), path, stamp, ctx));
-                self.view.document_changed();
-                self.update_title(ctx);
-            }
-            Err(OpenError::Password) => {
-                let wrong = self.model.password.is_some();
-                self.model.password = Some(PasswordPrompt {
-                    source: opened.source,
-                    input: String::new(),
-                    wrong,
-                });
-                if IS_MOBILE {
-                    self.ask_text(TextPurpose::Password);
+                if prompted {
+                    self.close_password();
                 }
+                self.reopening = None;
+                self.add_document(ctx, OpenDocument::new(Arc::new(doc), source, ctx));
             }
+            // Se pregunta de a uno por vez.
+            Err(OpenError::Password) if self.model.password.is_some() && !prompted => {
+                self.locked.push_back(source);
+            }
+            Err(OpenError::Password) => self.ask_password(source, prompted),
             Err(OpenError::Other(message)) => {
-                self.model.password = None;
-                let message = format!("{}: {message}", opened.source.name);
+                if prompted {
+                    self.close_password();
+                }
+                // Si ya no se puede abrir, no tiene sentido seguir ofreciéndolo.
+                self.model.library.hide(&source.location);
+                let message = format!("{}: {message}", source.name);
                 self.model.error = Some(("No se pudo abrir", message));
             }
+        }
+    }
+
+    fn ask_password(&mut self, source: Source, wrong: bool) {
+        self.model.password = Some(PasswordPrompt {
+            source,
+            input: String::new(),
+            wrong,
+        });
+        if IS_MOBILE {
+            self.ask_text(TextPurpose::Password);
+        }
+    }
+
+    /// Termina con el pedido de contraseña y pasa al documento protegido siguiente.
+    pub(super) fn close_password(&mut self) {
+        self.model.password = None;
+        if let Some(source) = self.locked.pop_front() {
+            self.ask_password(source, false);
         }
     }
 
@@ -145,18 +172,19 @@ impl App {
 
     // --- Guardar -------------------------------------------------------------------------
 
-    fn update_title(&self, ctx: &egui::Context) {
-        if let Some(document) = &self.model.document {
-            let title = format!("{} — {}", document.name, crate::APP_NAME);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
-        }
+    pub(super) fn update_title(&self, ctx: &egui::Context) {
+        let title = match self.model.tabs.current() {
+            Some(document) => format!("{} — {}", document.name, crate::APP_NAME),
+            None => crate::APP_NAME.to_owned(),
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 
     /// Guarda los cambios: en el mismo archivo o, con `copy`, en otro.
     /// Devuelve `true` si quedó todo guardado.
     pub(super) fn save(&mut self, ctx: &egui::Context, copy: bool) -> bool {
         const TITLE: &str = "No se pudo guardar";
-        let Some(document) = &mut self.model.document else {
+        let Some(document) = self.model.tabs.current_mut() else {
             return false;
         };
         if !copy && !document.is_modified() {
@@ -176,6 +204,7 @@ impl App {
             if let Err(e) = platform::export_file(data, &copy_name) {
                 self.model.error = Some((TITLE, e));
             }
+            self.saving = Some(document.id());
             return false; // la confirmación llega después, como `PlatformEvent::Saved`
         }
 
@@ -205,23 +234,12 @@ impl App {
         if let Some(name) = target.file_name() {
             document.name = name.to_string_lossy().into();
         }
+        document.location = file::location(&target);
         document.path = target;
         document.stamp = stamp(&document.path);
         let text = format!("Guardado: {}", document.name);
         self.notify(ctx, text);
         self.update_title(ctx);
         true
-    }
-
-    /// Sigue con lo que había quedado en suspenso (cerrar o abrir otro archivo).
-    pub(super) fn leave(&mut self, ctx: &egui::Context) {
-        match self.model.leaving.take() {
-            Some(Leave::Close) => {
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            Some(Leave::Open(source)) => self.open(ctx, source, String::new()),
-            None => {}
-        }
     }
 }

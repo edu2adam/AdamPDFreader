@@ -1,5 +1,6 @@
 //! Diferencias entre sistemas operativos. Ambos módulos exponen las mismas funciones.
 
+use crate::model::speech::Voice;
 use std::path::PathBuf;
 
 /// Para qué se pidió un texto con [`ask_text`].
@@ -13,6 +14,8 @@ pub enum TextPurpose {
     Field = 4,
     /// Un campo de formulario de varios renglones.
     LongField = 5,
+    /// Nombre de un marcador.
+    Bookmark = 6,
 }
 
 /// Avisos que llegan desde el sistema (desde Android y macOS).
@@ -21,6 +24,8 @@ pub enum PlatformEvent {
     OpenFile {
         path: PathBuf,
         name: String,
+        /// Con qué se lo puede volver a abrir otro día; vacío si no se puede.
+        location: String,
     },
     Text {
         purpose: TextPurpose,
@@ -36,6 +41,11 @@ pub enum PlatformEvent {
     Printing,
     /// Terminó de mandar un documento a la impresora.
     Printed(Result<(), String>),
+    /// Voces del sistema para leer en voz alta.
+    Voices(Vec<Voice>),
+    /// Terminó de decir la frase con ese número.
+    Spoken(u32),
+    SpeechError(String),
     Error(String),
 }
 
@@ -64,6 +74,15 @@ mod print;
 mod print;
 #[cfg(not(target_os = "android"))]
 pub use print::{OWN_PRINT_DIALOG, find_printers, print};
+
+#[cfg(all(unix, not(target_os = "android")))]
+#[path = "speech_unix.rs"]
+mod speech;
+#[cfg(windows)]
+#[path = "speech_windows.rs"]
+mod speech;
+#[cfg(not(target_os = "android"))]
+pub use speech::{NO_VOICES, find_voices, speak, stop_speaking};
 
 #[cfg(not(target_os = "android"))]
 mod desktop;

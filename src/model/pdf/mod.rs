@@ -141,6 +141,38 @@ impl Document {
         update::Update::new(self).is_ok_and(|u| u.encrypted)
     }
 
+    /// Identificador que el PDF conserva aunque se lo guarde con cambios. Vacío si no trae.
+    ///
+    /// Hay programas que ponen siempre el mismo: con la cantidad de páginas es más difícil
+    /// confundir dos documentos.
+    pub fn stable_id(&self) -> String {
+        let id = update::Update::new(self).map_or_else(|_| String::new(), |u| u.first_id());
+        if id.is_empty() {
+            id
+        } else {
+            format!("{id}-{}", self.page_count())
+        }
+    }
+
+    /// Título del índice que corresponde a una página: el último que empieza en ella o antes.
+    pub fn section(&self, page: usize) -> Option<&str> {
+        fn last<'a>(items: &'a [OutlineItem], page: usize, best: &mut Option<(usize, &'a str)>) {
+            for item in items {
+                if let Some(dest) = item.dest
+                    && dest.page <= page
+                    && best.is_none_or(|(p, _)| dest.page >= p)
+                    && !item.title.is_empty()
+                {
+                    *best = Some((dest.page, &item.title));
+                }
+                last(&item.children, page, best);
+            }
+        }
+        let mut best = None;
+        last(&self.outline, page, &mut best);
+        best.map(|(_, title)| title)
+    }
+
     pub fn page_count(&self) -> usize {
         self.sizes.len()
     }
