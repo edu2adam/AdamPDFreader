@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Arquitecturas a incluir. Para compilar más rápido una sola:
+//   gradle assembleDebug -Pabis=arm64-v8a
+def abis = (findProperty('abis') ?: 'arm64-v8a,armeabi-v7a,x86_64').split(',').toList()
+
+android {
+    namespace = 'com.adamtools.pdfreader'
+    compileSdk = 36
+    ndkVersion = '28.2.13676358'
+
+    defaultConfig {
+        applicationId = 'com.adamtools.pdfreader'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 3
+        versionName = '0.2.1'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            // Firmado con la clave de depuración para poder instalarlo directamente.
+            // Antes de publicarlo en una tienda hay que usar una clave propia.
+            signingConfig = signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// Compila la biblioteca de Rust con cargo-ndk y la deja donde Android la busca.
+// Siempre en release: en debug, el render de PDF es demasiado lento.
+def ndkDir = androidComponents.sdkComponents.ndkDirectory
+def cargoBuild = tasks.register('cargoBuild', Exec) {
+    workingDir = rootProject.file('..')
+    def command = ['cargo', 'ndk', '--platform', '26']
+    abis.each { command += ['-t', it] }
+    command += ['-o', file('src/main/jniLibs').absolutePath, 'build', '--release', '--lib']
+    commandLine command
+    doFirst {
+        environment 'ANDROID_NDK_HOME', ndkDir.get().asFile.absolutePath
+    }
+}
+
+tasks.named('preBuild') { dependsOn cargoBuild }

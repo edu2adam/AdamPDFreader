@@ -1,0 +1,86 @@
+# Compila el programa para todos los sistemas. Los resultados quedan en la página de
+# cada ejecución (pestaña "Actions"), en "Artifacts".
+name: Compilar
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  escritorio:
+    name: ${{ matrix.nombre }}
+    runs-on: ${{ matrix.sistema }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nombre: windows, sistema: windows-latest }
+          - { nombre: linux, sistema: ubuntu-22.04 } # más viejo = compatible con más distribuciones
+          - { nombre: macos, sistema: macos-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+
+      - name: Preparar carpeta (Windows)
+        if: runner.os == 'Windows'
+        run: mkdir -p dist && cp target/release/AdamPDFreader.exe dist/
+
+      - name: Preparar paquete (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/tmp/empaquetado dist/tmp/assets
+          cp target/release/AdamPDFreader dist/tmp/
+          cp empaquetado/linux-instalar.sh empaquetado/adam-pdf-reader.desktop dist/tmp/empaquetado/
+          cp assets/icono.png dist/tmp/assets/
+          tar -C dist/tmp -czf dist/AdamPDFreader-linux.tar.gz .
+          rm -r dist/tmp
+
+      - name: Armar .app universal, Intel y Apple Silicon (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --bin AdamPDFreader --target x86_64-apple-darwin
+          cargo build --release --locked --bin AdamPDFreader --target aarch64-apple-darwin
+          lipo -create -output target/AdamPDFreader \
+            target/x86_64-apple-darwin/release/AdamPDFreader \
+            target/aarch64-apple-darwin/release/AdamPDFreader
+          sh empaquetado/macos.sh target/AdamPDFreader
+          cd dist && ditto -c -k --keepParent AdamPDFreader.app AdamPDFreader-macos.zip && rm -r AdamPDFreader.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdamPDFreader-${{ matrix.nombre }}
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.4.1
+      - run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null
+      - run: gradle -p android assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdamPDFreader-android
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

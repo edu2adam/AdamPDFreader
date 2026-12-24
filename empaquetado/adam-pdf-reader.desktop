@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AdamPDFreader
+Comment=Lector de PDF
+Exec=AdamPDFreader %f
+Icon=adam-pdf-reader
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;

@@ -1,0 +1,298 @@
+package com.adamtools.pdfreader;
+
+import android.app.AlertDialog;
+import android.app.NativeActivity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.text.InputType;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+/**
+ * Lo mínimo que hay que hacer del lado de Java: elegir archivos, recibir "Abrir con…",
+ * portapapeles y diálogos de texto. Todo lo demás está en Rust (src/platform/android.rs),
+ * que busca estos métodos por nombre: si se renombran acá, hay que cambiarlos allá.
+ */
+public class MainActivity extends NativeActivity {
+    static {
+        // NativeActivity también la carga, pero sin esto Java no encuentra los métodos nativos.
+        System.loadLibrary("adam_pdf_reader");
+    }
+
+    private static final int REQUEST_PICK = 1;
+    private static final int REQUEST_SAVE = 2;
+
+    // Mismos valores que TextPurpose en src/platform/mod.rs.
+    private static final int PURPOSE_PASSWORD = 1;
+    private static final int PURPOSE_PAGE = 2;
+
+    private static native void nativeOpenFile(String path, String name);
+    private static native void nativeText(int purpose, String value);
+    private static native void nativeSaved();
+    private static native void nativeError(String message);
+    private static native void nativeInsets(int left, int top, int right, int bottom);
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams params = getWindow().getAttributes();
+            params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(params);
+        }
+        View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener((view, insets) -> {
+            reportInsets(insets);
+            return view.onApplyWindowInsets(insets);
+        });
+        if (savedInstanceState == null) {
+            handleIntent(getIntent());
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void reportInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets i = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            nativeInsets(i.left, i.top, i.right, i.bottom);
+        } else {
+            nativeInsets(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction())
+                && intent.getData() != null) {
+            importFile(intent.getData());
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PICK && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            importFile(data.getData());
+        }
+        if (requestCode == REQUEST_SAVE && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            exportFile(data.getData());
+        }
+    }
+
+    private File pendingSave() {
+        return new File(getFilesDir(), "para-guardar.pdf");
+    }
+
+    /** Copia el PDF que preparó Rust al lugar que eligió el usuario. */
+    private void exportFile(Uri uri) {
+        new Thread(() -> {
+            File source = pendingSave();
+            // "wt": si ya existía un archivo más largo, que no queden restos.
+            try (InputStream in = new FileInputStream(source);
+                 OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) {
+                    throw new IOException("el destino no respondió");
+                }
+                copy(in, out);
+            } catch (IOException | RuntimeException e) {
+                nativeError("No se pudo guardar: " + e.getMessage());
+                return;
+            }
+            source.delete();
+            nativeSaved();
+        }).start();
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buffer)) > 0) {
+            out.write(buffer, 0, n);
+        }
+    }
+
+    /** Copia el documento a la caché privada, porque Rust necesita un archivo común. */
+    private void importFile(Uri uri) {
+        // Solo contenido compartido por otra aplicación; nunca rutas "file:" sueltas,
+        // que podrían apuntar a archivos privados de esta misma aplicación.
+        if (!"content".equals(uri.getScheme())) {
+            nativeError("No se puede abrir ese tipo de dirección.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String name = displayName(uri);
+                File target = File.createTempFile("documento", ".pdf", getCacheDir());
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(target)) {
+                    if (in == null) {
+                        throw new IOException("el origen no respondió");
+                    }
+                    copy(in, out);
+                }
+                nativeOpenFile(target.getAbsolutePath(), name);
+            } catch (IOException | RuntimeException e) {
+                nativeError("No se pudo leer el documento: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    private String displayName(Uri uri) {
+        String[] columns = {OpenableColumns.DISPLAY_NAME};
+        try (Cursor cursor = getContentResolver().query(uri, columns, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                return cursor.getString(0);
+            }
+        } catch (RuntimeException e) {
+            // Hay proveedores que no informan el nombre; no es motivo para fallar.
+        }
+        return "documento.pdf";
+    }
+
+    // --- Métodos que llama Rust ------------------------------------------------------
+
+    public void pickFile() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            try {
+                startActivityForResult(intent, REQUEST_PICK);
+            } catch (ActivityNotFoundException e) {
+                nativeError("Este dispositivo no tiene un selector de archivos.");
+            }
+        });
+    }
+
+    /** `path` es siempre pendingSave(); se recibe para que quede claro en Rust. */
+    public void saveFile(String path, String name) {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            intent.putExtra(Intent.EXTRA_TITLE, name);
+            try {
+                startActivityForResult(intent, REQUEST_SAVE);
+            } catch (ActivityNotFoundException e) {
+                nativeError("Este dispositivo no permite elegir dónde guardar.");
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    public void setImmersive(boolean on) {
+        runOnUiThread(() -> {
+            // Durante una presentación la pantalla no se debe apagar.
+            if (on) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller == null) {
+                    return;
+                }
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (on) {
+                    controller.hide(WindowInsets.Type.systemBars());
+                } else {
+                    controller.show(WindowInsets.Type.systemBars());
+                }
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(on
+                        ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        : View.SYSTEM_UI_FLAG_VISIBLE);
+            }
+        });
+    }
+
+    public void copyText(String text) {
+        runOnUiThread(() -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            clipboard.setPrimaryClip(ClipData.newPlainText("AdamPDFreader", text));
+            // Desde Android 13 el propio sistema avisa que se copió.
+            if (Build.VERSION.SDK_INT < 33) {
+                Toast.makeText(this, "Texto copiado", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    public void askText(int purpose, String title, String initial) {
+        runOnUiThread(() -> {
+            if (isFinishing()) {
+                return;
+            }
+            EditText input = new EditText(this);
+            input.setSingleLine(true);
+            input.setText(initial);
+            input.selectAll();
+            input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            if (purpose == PURPOSE_PASSWORD) {
+                input.setInputType(InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            } else if (purpose == PURPOSE_PAGE) {
+                input.setInputType(InputType.TYPE_CLASS_NUMBER);
+            }
+            int margin = Math.round(20 * getResources().getDisplayMetrics().density);
+            FrameLayout frame = new FrameLayout(this);
+            frame.setPadding(margin, margin / 2, margin, 0);
+            frame.addView(input);
+
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setView(frame)
+                    .setPositiveButton("Aceptar",
+                            (d, w) -> nativeText(purpose, input.getText().toString()))
+                    .setNegativeButton("Cancelar", null)
+                    .create();
+            input.setOnEditorActionListener((view, action, event) -> {
+                nativeText(purpose, input.getText().toString());
+                dialog.dismiss();
+                return true;
+            });
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setSoftInputMode(
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            dialog.show();
+            input.requestFocus();
+        });
+    }
+}
