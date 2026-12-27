@@ -4,11 +4,13 @@
 //! ([`RenderPool::set_wanted`]); lo que dejó de hacer falta se descarta sin dibujarse.
 
 use super::Document;
-use super::annotations::{Annotation, shapes};
+use super::annotations::Annotation;
+use super::drawing::{Shape, shapes};
 use eframe::egui;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_interpret::util::TransformExt;
-use hayro::kurbo::{Affine, Rect};
+use hayro::kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
+use hayro::vello_cpu::color::AlphaColor;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings, render_into};
@@ -227,6 +229,42 @@ pub fn rotation_transform(rotation: u8, (w, h): (f32, f32)) -> Affine {
     }
 }
 
+/// Pinta las líneas de los dibujos encima de la página.
+fn draw_lines(rc: &mut RenderContext, shapes: &[Shape], from_page: Affine) {
+    let mut ready = false;
+    for shape in shapes {
+        let Shape::Line {
+            points,
+            color: [r, g, b],
+            width,
+        } = shape
+        else {
+            continue;
+        };
+        if !std::mem::replace(&mut ready, true) {
+            rc.set_transform(from_page);
+            rc.reset_paint_transform();
+        }
+        let mut path = BezPath::new();
+        for (i, &[x, y]) in points.iter().enumerate() {
+            if i == 0 {
+                path.move_to((x, y));
+            }
+            // También en el primero: un punto solo tiene que verse.
+            if i > 0 || points.len() == 1 {
+                path.line_to((x + if points.len() == 1 { 0.01 } else { 0.0 }, y));
+            }
+        }
+        rc.set_paint(AlphaColor::from_rgb8(*r, *g, *b));
+        rc.set_stroke(
+            Stroke::new(f64::from(*width))
+                .with_caps(Cap::Round)
+                .with_join(Join::Round),
+        );
+        rc.stroke_path(&path);
+    }
+}
+
 pub fn render<'a>(
     doc: &'a Document,
     cache: &RenderCache<'a>,
@@ -252,6 +290,8 @@ pub fn render<'a>(
         &mut rc,
         transform,
     );
+    let shapes: Vec<Shape> = marks.iter().flat_map(shapes).collect();
+    draw_lines(&mut rc, &shapes, from_page);
     rc.flush();
     let mut pixmap = Pixmap::new(job.width, job.height);
     rc.render_with(
@@ -265,9 +305,14 @@ pub fn render<'a>(
 
     let (width, height) = (usize::from(job.width), usize::from(job.height));
     let pixels = pixmap.data_as_u8_slice_mut();
-    for mark in marks {
-        for shape in shapes(mark) {
-            let [x0, y0, x1, y1] = shape.rect;
+    for shape in &shapes {
+        if let Shape::Block {
+            rect,
+            color,
+            multiply,
+        } = shape
+        {
+            let [x0, y0, x1, y1] = *rect;
             let r = from_page.transform_rect_bbox(Rect::new(
                 x0.into(),
                 y0.into(),
@@ -283,8 +328,8 @@ pub fn render<'a>(
                 for px in
                     pixels[start + columns.start * 4..start + columns.end * 4].chunks_exact_mut(4)
                 {
-                    for (c, m) in px.iter_mut().zip(shape.color) {
-                        *c = if shape.multiply {
+                    for (c, m) in px.iter_mut().zip(*color) {
+                        *c = if *multiply {
                             // Como un marcador real: las letras siguen negras.
                             (u16::from(*c) * u16::from(m) / 255) as u8
                         } else {

@@ -2,6 +2,7 @@
 
 use super::{Insets, PlatformEvent, TextPurpose};
 use eframe::egui;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -72,6 +73,67 @@ pub fn pick_files() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Pide PDF para agregarlos a otro. Llegan como `PlatformEvent::Insert`.
+pub fn pick_insert(ctx: &egui::Context) {
+    let files = rfd::FileDialog::new()
+        .set_title("Elegir los PDF para agregar")
+        .add_filter("Documentos PDF", &["pdf", "PDF"])
+        .pick_files()
+        .unwrap_or_default();
+    let named = files.into_iter().map(|path| {
+        let name = path.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        (path, name)
+    });
+    push_event(ctx, PlatformEvent::Insert(named.collect()));
+}
+
+/// Pregunta en qué carpeta guardar.
+pub fn pick_folder(current: &Path) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title("Elegir dónde guardar");
+    if let Some(dir) = current.parent() {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_folder()
+}
+
+/// Solo existe en Android; en escritorio los archivos ya están en su lugar.
+pub fn export_folder(_folder: &Path) -> Result<(), String> {
+    Err("No disponible en este sistema.".into())
+}
+
+/// Pide una imagen. Llega como `PlatformEvent::Image`.
+pub fn pick_image(ctx: &egui::Context) {
+    let path = rfd::FileDialog::new()
+        .set_title("Elegir imagen")
+        .add_filter("Imágenes", &["png", "PNG", "jpg", "JPG", "jpeg", "JPEG"])
+        .pick_file();
+    if let Some(path) = path {
+        push_event(ctx, PlatformEvent::Image(path));
+    }
+}
+
+/// Pide un certificado para firmar. Llega como `PlatformEvent::Certificate`.
+pub fn pick_certificate(ctx: &egui::Context) {
+    let path = rfd::FileDialog::new()
+        .set_title("Elegir el certificado")
+        .add_filter("Certificados", &["p12", "P12", "pfx", "PFX"])
+        .pick_file();
+    if let Some(path) = path {
+        let name = path.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        push_event(ctx, PlatformEvent::Certificate(path, name));
+    }
+}
+
+/// Los modelos que reconocen texto: el que encuentra los renglones y el que los lee.
+pub fn ocr_models() -> Result<[Cow<'static, [u8]>; 2], String> {
+    Ok([
+        Cow::Borrowed(include_bytes!("../../modelos/detectar.onnx")),
+        Cow::Borrowed(include_bytes!("../../modelos/reconocer.onnx")),
+    ])
+}
+
 /// Ruta de un documento reciente.
 pub fn reopen(location: &str) -> Option<PathBuf> {
     Some(PathBuf::from(location))
@@ -84,16 +146,23 @@ pub fn data_folder() -> Option<PathBuf> {
 
 /// Pregunta dónde guardar.
 pub fn save_dialog(current: &Path, name: &str) -> Option<PathBuf> {
+    let extension = Path::new(name).extension().and_then(|e| e.to_str());
+    let (title, kind, extension) = match extension {
+        Some("txt") => ("Exportar anotaciones", "Texto", "txt"),
+        Some("png") => ("Exportar imagen", "Imagen PNG", "png"),
+        Some("jpg") => ("Exportar imagen", "Imagen JPG", "jpg"),
+        _ => ("Guardar PDF", "Documentos PDF", "pdf"),
+    };
     let mut dialog = rfd::FileDialog::new()
-        .set_title("Guardar PDF")
-        .add_filter("Documentos PDF", &["pdf"])
+        .set_title(title)
+        .add_filter(kind, &[extension])
         .set_file_name(name);
     if let Some(dir) = current.parent() {
         dialog = dialog.set_directory(dir);
     }
     let mut path = dialog.save_file()?;
     if path.extension().is_none() {
-        path.set_extension("pdf");
+        path.set_extension(extension);
     }
     Some(path)
 }

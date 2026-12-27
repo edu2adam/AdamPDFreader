@@ -1,16 +1,27 @@
-//! Panel lateral: miniaturas e índice.
+//! Panel lateral: miniaturas, índice, marcadores, anotaciones y resultados.
 
-use super::View;
 use super::pages::UV;
 use super::placement::Placement;
 use super::textures::Slot;
+use super::{View, advanced, lists};
 use crate::controller::{Command, Commands};
 use crate::model::document::OpenDocument;
 use crate::model::layout::rotated;
 use crate::model::pdf::render::{Job, JobKind};
 use crate::model::pdf::{Destination, OutlineItem};
+use crate::model::tools::{Split, Tool};
 use crate::model::{Model, SidebarTab};
+use crate::platform::IS_MOBILE;
 use eframe::egui::{self, Align, Button, Color32, Layout, Rect, Sense, Stroke, pos2, vec2};
+
+const TABS: [(SidebarTab, &str, &str); 6] = [
+    (SidebarTab::Pages, "🗐", "Páginas"),
+    (SidebarTab::Outline, "📑", "Índice"),
+    (SidebarTab::Bookmarks, "🔖", "Marcadores"),
+    (SidebarTab::Annotations, "🖊", "Anotaciones"),
+    (SidebarTab::Matches, "🔍", "Resultados de la búsqueda"),
+    (SidebarTab::Changes, "≠", "Diferencias"),
+];
 
 impl View {
     pub(super) fn sidebar(
@@ -24,17 +35,20 @@ impl View {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (tab, label) in [
-                (SidebarTab::Pages, "Páginas"),
-                (SidebarTab::Outline, "Índice"),
-                (SidebarTab::Bookmarks, "🔖"),
-            ] {
-                let button = ui.selectable_label(model.sidebar_tab == tab, label);
-                let button = match tab {
-                    SidebarTab::Bookmarks => button.on_hover_text("Marcadores"),
-                    _ => button,
-                };
-                if button.clicked() {
+            if document.comparison.is_some() || model.sidebar_tab == SidebarTab::Changes {
+                // Hay uno más, y tienen que entrar todos.
+                ui.spacing_mut().item_spacing.x = 1.0;
+                ui.spacing_mut().button_padding.x = 6.0;
+            }
+            for (tab, icon, name) in TABS {
+                if tab == SidebarTab::Changes
+                    && document.comparison.is_none()
+                    && model.sidebar_tab != tab
+                {
+                    continue;
+                }
+                let button = ui.selectable_label(model.sidebar_tab == tab, icon);
+                if button.on_hover_text(name).clicked() {
                     out.push(Command::SetSidebarTab(tab));
                 }
             }
@@ -45,14 +59,21 @@ impl View {
             });
         });
         ui.separator();
+        let title = TABS.iter().find(|(tab, ..)| *tab == model.sidebar_tab);
+        ui.strong(title.map_or("", |(.., name)| *name));
+        ui.add_space(4.0);
         let mut target = None;
         match model.sidebar_tab {
             SidebarTab::Pages => {
+                page_tools(ui, document, out);
                 target = self
-                    .thumbnails(ui, document)
+                    .thumbnails(ui, document, out)
                     .map(|page| Destination { page, y: None });
             }
             SidebarTab::Bookmarks => target = bookmarks(ui, document, out),
+            SidebarTab::Annotations => target = lists::annotations(ui, document, out),
+            SidebarTab::Matches => self.matches(ui, document, narrow, out),
+            SidebarTab::Changes => advanced::changes(ui, self, model, document, narrow, out),
             SidebarTab::Outline if document.doc.outline.is_empty() => {
                 ui.weak("Este documento no tiene índice.");
             }
@@ -74,7 +95,12 @@ impl View {
     }
 
     /// Dibuja las miniaturas. Devuelve la página que se haya elegido.
-    fn thumbnails(&mut self, ui: &mut egui::Ui, document: &OpenDocument) -> Option<usize> {
+    fn thumbnails(
+        &mut self,
+        ui: &mut egui::Ui,
+        document: &OpenDocument,
+        out: &mut Commands,
+    ) -> Option<usize> {
         let doc = &document.doc;
         let rotation = document.navigation.rotation;
         let current = document.navigation.current_page;
@@ -96,12 +122,64 @@ impl View {
         }
 
         let mut clicked = None;
+        // Arrastrar en el teléfono es desplazarse: ahí se las mueve con el menú.
+        let sense = if IS_MOBILE {
+            Sense::click()
+        } else {
+            Sense::click_and_drag()
+        };
+        let mut drop_at = None;
         let output = area.show_rows(ui, row, doc.page_count(), |ui, range| {
             for page in range.clone() {
                 let (cell, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), row), sense);
                 if response.clicked() {
-                    clicked = Some(page);
+                    let keys = ui.input(|i| i.modifiers);
+                    let mut chosen = document.chosen.clone();
+                    if keys.command {
+                        if chosen.is_empty() && page != current {
+                            chosen.insert(current);
+                        }
+                        if !chosen.remove(&page) {
+                            chosen.insert(page);
+                        }
+                    } else if keys.shift {
+                        chosen.extend(current.min(page)..=current.max(page));
+                    } else {
+                        chosen.clear();
+                        clicked = Some(page);
+                    }
+                    out.push(Command::ChoosePages(chosen));
+                }
+                let alone = || {
+                    let only = !document.chosen.contains(&page);
+                    only.then(|| Command::ChoosePages([page].into()))
+                };
+                if (response.drag_started() || response.secondary_clicked())
+                    && let Some(command) = alone()
+                {
+                    out.push(command);
+                }
+                response.context_menu(|ui| page_menu(ui, document, page, out));
+                if response.dragged()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let from_here = ((pos.y - cell.min.y) / step).round() as i64;
+                    let to = (page as i64 + from_here).clamp(0, doc.page_count() as i64);
+                    drop_at = Some(to as usize);
+                    // Cerca de los bordes, la lista avanza sola.
+                    let view = ui.clip_rect();
+                    let beyond = (pos.y - (view.max.y - 30.0)).max(0.0)
+                        - ((view.min.y + 30.0) - pos.y).max(0.0);
+                    if beyond != 0.0 {
+                        ui.scroll_with_delta(vec2(0.0, -beyond * 0.4));
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if response.drag_stopped()
+                    && let Some(to) = self.drop_at.take()
+                {
+                    out.push(Command::MovePages(to));
                 }
                 let size = rotated(doc.sizes[page], rotation);
                 let size = size * (thumb.x / size.x).min(thumb.y / size.y);
@@ -120,6 +198,11 @@ impl View {
                     false,
                 );
                 job.revision = document.revision(page);
+                if document.chosen.contains(&page) {
+                    let color = ui.visuals().selection.bg_fill.gamma_multiply(0.45);
+                    ui.painter()
+                        .rect_filled(cell.expand2(vec2(0.0, 2.0)), 4.0, color);
+                }
                 ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
                 if let Some(texture) = self.textures.get(job, true) {
                     ui.painter().image(texture.id(), rect, UV, Color32::WHITE);
@@ -158,12 +241,96 @@ impl View {
                     egui::FontId::proportional(13.0),
                     color,
                 );
+                // Dónde van a quedar las que se están arrastrando.
+                let stroke = Stroke::new(3.0, ui.visuals().selection.bg_fill);
+                let line = |y: f32| ui.painter().hline(cell.x_range(), y, stroke);
+                if self.drop_at == Some(page) {
+                    line(cell.min.y);
+                } else if self.drop_at == Some(page + 1) && page + 1 == doc.page_count() {
+                    line(cell.max.y - 1.0);
+                }
             }
             range
         });
+        self.drop_at = drop_at;
         self.thumbs_visible = output.inner;
         clicked
     }
+}
+
+/// Botones para cambiar las páginas elegidas o, si no hay, la que se está viendo.
+fn page_tools(ui: &mut egui::Ui, document: &OpenDocument, out: &mut Commands) {
+    let count = document.chosen.len();
+    let which = match count {
+        0 => "la página actual".to_owned(),
+        1 => "la página elegida".to_owned(),
+        n => format!("las {n} páginas elegidas"),
+    };
+    let last = document.target_pages().last().copied().unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (icon, help, command) in [
+            ("⟲", "Girar a la izquierda", Command::TurnPages(-1)),
+            ("⟳", "Girar a la derecha", Command::TurnPages(1)),
+            ("🗑", "Quitar", Command::DeletePages),
+        ] {
+            let button = ui.button(icon);
+            if button.on_hover_text(format!("{help} {which}")).clicked() {
+                out.push(command);
+            }
+        }
+        let insert = ui.button("➕");
+        if insert
+            .on_hover_text("Insertar otro PDF después de esta página")
+            .clicked()
+        {
+            out.push(Command::InsertPdf(last + 1));
+        }
+        if count > 1 {
+            ui.weak(format!("{count} elegidas"));
+        }
+    });
+    ui.add_space(4.0);
+}
+
+fn page_menu(ui: &mut egui::Ui, document: &OpenDocument, page: usize, out: &mut Commands) {
+    // El menú se abre un cuadro antes de que quede elegida.
+    let chosen = if document.chosen.contains(&page) {
+        document.chosen.clone()
+    } else {
+        [page].into()
+    };
+    let (first, last) = (
+        chosen.first().copied().unwrap_or(page),
+        chosen.last().copied().unwrap_or(page),
+    );
+    let count = document.doc.page_count();
+    let all = chosen.len() >= count;
+    let mut option = |ui: &mut egui::Ui, label: &str, enabled: bool, command: Command| {
+        if ui.add_enabled(enabled, Button::new(label)).clicked() {
+            out.push(command);
+            ui.close();
+        }
+    };
+    option(ui, "⟳ Girar a la derecha", true, Command::TurnPages(1));
+    option(ui, "⟲ Girar a la izquierda", true, Command::TurnPages(-1));
+    ui.separator();
+    let up = Command::MovePages(first.saturating_sub(1));
+    option(ui, "Mover más arriba", first > 0, up);
+    let down = Command::MovePages(last + 2);
+    option(ui, "Mover más abajo", last + 1 < count, down);
+    ui.separator();
+    let insert = Command::InsertPdf(last + 1);
+    option(ui, "Insertar un PDF después…", true, insert);
+    let pages: Vec<String> = chosen.iter().map(|p| (p + 1).to_string()).collect();
+    let separate = Command::OpenTool(Tool::Split(Split {
+        parts: false,
+        pages: pages.join(", "),
+        every: 1,
+    }));
+    option(ui, "Guardar en otro PDF…", true, separate);
+    ui.separator();
+    option(ui, "🗑 Quitar", !all, Command::DeletePages);
 }
 
 /// Señal de página marcada, en la esquina de la miniatura.

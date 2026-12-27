@@ -16,7 +16,7 @@ use unicode_normalization::UnicodeNormalization;
 pub const OFF: &str = "Off";
 /// Espacio entre el borde de un campo y su texto, en puntos.
 const PADDING: f32 = 2.0;
-const LINE_HEIGHT: f32 = 1.15;
+pub(super) const LINE_HEIGHT: f32 = 1.15;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldKind {
@@ -603,7 +603,7 @@ impl Look {
 }
 
 /// Tamaño y color de una "default appearance", como `/Helv 12 Tf 0 0 1 rg`.
-fn default_appearance(text: &str) -> (f32, String) {
+pub(super) fn default_appearance(text: &str) -> (f32, String) {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let mut size = 0.0;
     let mut color = "0 g".to_owned();
@@ -632,7 +632,7 @@ fn default_appearance(text: &str) -> (f32, String) {
 }
 
 /// Corta el texto en renglones, por palabras y respetando los saltos escritos.
-fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
+pub(super) fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
     let mut out = Vec::new();
     for paragraph in text.split('\n') {
         let mut line = String::new();
@@ -668,7 +668,7 @@ fn wrap(text: &str, size: f32, width: f32) -> Vec<String> {
 }
 
 /// Texto literal de PDF en la codificación WinAnsi.
-fn literal(text: &str) -> String {
+pub(super) fn literal(text: &str) -> String {
     // Se escribe en hexadecimal: evita los escapes y mantiene el archivo en ASCII.
     let mut out = "<".to_owned();
     for c in text.nfc() {
@@ -689,7 +689,7 @@ fn win_ansi(c: char) -> Option<u8> {
     }
 }
 
-fn text_width(text: &str, size: f32) -> f32 {
+pub(super) fn text_width(text: &str, size: f32) -> f32 {
     text.nfc().map(char_width).sum::<f32>() * size
 }
 

@@ -1,10 +1,10 @@
 //! Pestañas, y lo que se recuerda de cada documento.
 
 use super::App;
-use crate::model::Leave;
 use crate::model::document::OpenDocument;
 use crate::model::library::Entry;
 use crate::model::tabs::Tabs;
+use crate::model::{Leave, Tool};
 use crate::platform::IS_MOBILE;
 use eframe::egui;
 
@@ -51,8 +51,16 @@ impl App {
         self.stop_reading();
         // Todo esto se refería al documento anterior.
         self.model.note = None;
+        self.model.signing = None;
+        self.model.file_tool = None;
         self.model.bookmark = None;
         self.model.print = None;
+        if self.model.tool == Tool::Redact && !self.model.has_zones() {
+            self.model.tool = if IS_MOBILE { Tool::Hand } else { Tool::Select };
+        } else if self.model.has_zones() {
+            // Lo que quedó marcado en ese documento sigue pendiente.
+            self.model.tool = Tool::Redact;
+        }
         self.asked_field = None;
         let current = self.model.tabs.current();
         self.model.search_open = current.is_some_and(|d| !d.search.input.is_empty());

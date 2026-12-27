@@ -7,11 +7,14 @@
 //! 3. la vista dibuja el modelo, sin cambiarlo, y junta las órdenes de los botones;
 //! 4. esas órdenes se ejecutan ([`App::execute`]) y se ven en el cuadro siguiente.
 
+mod advanced;
+mod annotate;
 mod command;
 mod files;
 mod shortcuts;
 mod speech;
 mod tabs;
+mod tools;
 
 use crate::model::file::Source;
 use crate::model::library::Library;
@@ -20,7 +23,8 @@ use crate::model::pdf::annotations::{Annotation, Kind};
 use crate::model::pdf::form::FieldKind;
 use crate::model::preferences::Preferences;
 use crate::model::print::PrintDialog;
-use crate::model::{BookmarkEditor, Model, NoteEditor, Tool};
+use crate::model::signature::Signature;
+use crate::model::{BookmarkEditor, Model, NoteEditor, SidebarTab, Tool};
 use crate::platform::{self, IS_MOBILE, PlatformEvent, TextPurpose};
 use crate::view::{Shown, View};
 pub use command::{Command, Commands};
@@ -30,6 +34,7 @@ use hayro::hayro_syntax::object::ObjectIdentifier;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use tabs::Memory;
+use tools::Jobs;
 
 pub struct App {
     model: Model,
@@ -40,6 +45,12 @@ pub struct App {
     /// Protegidos que esperan que se les pida la contraseña.
     locked: VecDeque<Source>,
     memory: Memory,
+    jobs: Jobs,
+    /// Documento y lugar para las páginas de otro PDF que se está eligiendo.
+    inserting: Option<(egui::Id, usize)>,
+    /// Documento que espera a otro que se está abriendo para compararse, y si es la versión
+    /// anterior.
+    comparing: Option<(egui::Id, bool)>,
     /// Número de la última frase que se le pidió a la voz.
     spoken: u32,
     /// Preferencias ya guardadas, donde no las guarda la interfaz (Android).
@@ -92,6 +103,9 @@ impl App {
             opener: Opener::default(),
             locked: VecDeque::new(),
             memory: Memory::default(),
+            jobs: Jobs::default(),
+            inserting: None,
+            comparing: None,
             spoken: 0,
             saving: None,
             reopening: None,
@@ -100,6 +114,7 @@ impl App {
             asked_field: None,
             last_wheel: 0.0,
         };
+        app.model.signature = platform::data_folder().and_then(|f| Signature::load(&f));
         for path in initial {
             app.open_path(ctx, &path);
         }
@@ -159,6 +174,15 @@ impl App {
                     self.execute(ctx, Command::TypeNote(value));
                     self.execute(ctx, Command::SubmitNote);
                 }
+                TextPurpose::Pages
+                | TextPurpose::NewPassword
+                | TextPurpose::RepeatPassword
+                | TextPurpose::OwnerPassword
+                | TextPurpose::CertificatePassword
+                | TextPurpose::Reason
+                | TextPurpose::Place => {
+                    self.execute(ctx, Command::TypeTool(purpose, value));
+                }
                 TextPurpose::Bookmark => {
                     self.execute(ctx, Command::TypeBookmark(value));
                     self.execute(ctx, Command::SubmitBookmark);
@@ -173,6 +197,9 @@ impl App {
                     }
                 }
             },
+            PlatformEvent::Insert(files) => self.insert_files(ctx, files),
+            PlatformEvent::Certificate(path, name) => self.receive_certificate(&path, name),
+            PlatformEvent::Image(path) => self.receive_image(&path),
             PlatformEvent::Back => self.back(ctx),
             PlatformEvent::Saved => {
                 let saved = self.saving.take();
@@ -223,11 +250,21 @@ impl App {
             self.close_password();
         } else if model.print.is_some() {
             model.print = None;
+        } else if let Some(work) = &model.working {
+            work.progress.cancel();
+        } else if model.file_tool.is_some() {
+            model.file_tool = None;
+        } else if model.signing.is_some() {
+            model.signing = None;
         } else if !IS_MOBILE && model.note.is_some() {
             // En Android la nota se escribe en un diálogo del sistema.
             model.note = None;
         } else if !IS_MOBILE && model.bookmark.is_some() {
             model.bookmark = None;
+        } else if model.tabs.current().is_some_and(|d| d.picked.is_some()) {
+            self.execute(ctx, Command::Pick(None));
+        } else if model.tool == Tool::Redact {
+            self.execute(ctx, Command::CancelRedaction);
         } else if model.presenting {
             self.execute(ctx, Command::StopPresenting);
         } else if model.reading.is_some() {
@@ -256,7 +293,10 @@ impl App {
 
     fn execute(&mut self, ctx: &egui::Context, command: Command) {
         match command {
-            Command::PickFile => self.pick_files(ctx),
+            Command::PickFile => {
+                self.comparing = None;
+                self.pick_files(ctx);
+            }
             Command::OpenRecent(location) => self.open_recent(ctx, &location),
             Command::ForgetRecent => self.model.library.hide_all(),
             Command::ActivateTab(index) => self.change_tabs(ctx, |tabs| tabs.activate(index)),
@@ -274,6 +314,45 @@ impl App {
             | Command::PreviousSentence
             | Command::SetRate(_)
             | Command::SetVoice(_) => self.execute_reading(ctx, command),
+            Command::InsertPdf(_)
+            | Command::OpenTool(_)
+            | Command::ChangeTool(_)
+            | Command::TypeTool(..)
+            | Command::SubmitTool
+            | Command::CancelTool
+            | Command::Unprotect
+            | Command::CancelWork => self.execute_tool(ctx, command),
+            Command::ShowSignatures
+            | Command::PickCertificate
+            | Command::OpenCertificate
+            | Command::StartRedacting
+            | Command::AddZone(..)
+            | Command::AddSelectedZones
+            | Command::AddMatchesZones
+            | Command::RemoveZone(..)
+            | Command::CancelRedaction
+            | Command::ApplyRedaction
+            | Command::CompareWith(_)
+            | Command::CompareWithFile
+            | Command::GoToChange(_)
+            | Command::SeeInOther
+            | Command::CloseComparison => self.execute_advanced(ctx, command),
+            Command::TurnPages(_) | Command::DeletePages | Command::MovePages(_) => {
+                if self.can_restructure() {
+                    self.stop_reading();
+                    self.execute_on_document(ctx, command);
+                }
+            }
+            Command::AddText(..)
+            | Command::UseSignature
+            | Command::ChangeSignature
+            | Command::EditSignature(_)
+            | Command::PickImage
+            | Command::SubmitSignature
+            | Command::CancelSignature
+            | Command::PlaceSignature(..)
+            | Command::ExportSummary
+            | Command::CopySummary => self.execute_annotating(ctx, command),
             Command::CancelPassword => self.close_password(),
             Command::Save => {
                 self.save(ctx, false);
@@ -285,16 +364,11 @@ impl App {
             Command::SubmitPrint => self.print(ctx),
             Command::AddNote(page, x, y) => {
                 let color = self.model.preferences.color;
-                if let Some(document) = self.model.tabs.current() {
-                    if document.doc.is_encrypted() {
-                        // Mejor avisar antes de que escriba la nota.
-                        let message = "Este PDF está protegido: se puede resaltar, subrayar y \
-                                       tachar, pero no escribir notas.";
-                        self.model.error = Some(("No se pudo modificar", message.into()));
-                    } else {
-                        let note = Annotation::note(&document.doc, page, (x, y), color);
-                        self.edit_note(note, true);
-                    }
+                if self.can_write()
+                    && let Some(document) = self.model.tabs.current()
+                {
+                    let note = Annotation::note(&document.doc, page, (x, y), color);
+                    self.edit_note(note, true);
                 }
             }
             Command::EditNote(page, x, y) => {
@@ -379,9 +453,14 @@ impl App {
             Command::ShowAbout(show) => model.show_about = show,
             Command::SetTool(tool) => model.tool = tool,
             Command::SetColor(color) => model.preferences.color = color,
+            Command::SetSize(size) => model.preferences.size = size,
             Command::SetInvert(invert) => model.invert = invert,
             Command::SetSidebar(show) => model.preferences.sidebar = show,
             Command::SetSidebarTab(tab) => model.sidebar_tab = tab,
+            Command::ShowMatches => {
+                model.preferences.sidebar = true;
+                model.sidebar_tab = SidebarTab::Matches;
+            }
             command => return Some(command),
         }
         None
@@ -474,6 +553,12 @@ impl App {
                 }
             }
             Command::SearchStep(forward) => document.search_step(forward),
+            Command::GoToMatch(page, index) => document.go_to_match(page, index),
+            Command::Escape if document.picked.is_some() => document.picked = None,
+            Command::Escape if model.tool == Tool::Redact && document.zones.is_empty() => {
+                model.tool = Tool::Select;
+            }
+            Command::Escape if model.tool == Tool::Sign => model.tool = Tool::Select,
             Command::Escape if model.search_open => {
                 model.search_open = false;
                 document.clear_search();
@@ -490,7 +575,7 @@ impl App {
                 let on = model.tool == Tool::Mark;
                 let kind = model.preferences.mark;
                 // Si ya había texto seleccionado, se marca eso y la herramienta no cambia.
-                if !on && kind != Kind::Note && document.selection.is_some() {
+                if !on && kind.marks_text() && document.selection.is_some() {
                     document.mark_selection(kind, color);
                 } else {
                     model.tool = match on {
@@ -502,17 +587,31 @@ impl App {
             }
             Command::MarkSelection(kind) => document.mark_selection(kind, color),
             Command::AddAnnotation(annotation) => document.annotate(vec![annotation]),
-            Command::RemoveAnnotation(page, x, y) => document.remove_annotation_at(page, x, y),
+            Command::Draw(stroke, follows) => document.draw(stroke, follows),
+            Command::RemoveAnnotation(page, x, y) => {
+                if let Some(annotation) = document.annotation_at(page, x, y).cloned() {
+                    document.remove(&annotation);
+                }
+            }
+            Command::Remove(annotation) => document.remove(&annotation),
+            Command::Pick(annotation) => document.picked = annotation,
+            Command::MovePicked(rect) => document.move_picked(rect),
+            Command::RemovePicked => {
+                if let Some(annotation) = document.picked.take() {
+                    document.remove(&annotation);
+                }
+            }
             Command::SubmitNote => {
                 if let Some(note) = model.note.take() {
                     let text = note.text.trim_end().to_owned();
                     if !note.is_new {
                         document.rewrite(&note.annotation, text);
                     } else if !text.is_empty() {
-                        document.annotate(vec![Annotation {
-                            text,
-                            ..note.annotation
-                        }]);
+                        let size = document.doc.sizes[note.annotation.page];
+                        let new = note.annotation.with_text(text, size);
+                        document.annotate(vec![new.clone()]);
+                        // Los textos quedan elegidos, para acomodarlos.
+                        document.picked = Some(new).filter(|a| a.kind.is_immediate());
                     }
                 }
             }
@@ -523,11 +622,50 @@ impl App {
                     document.go_to_page(page);
                 }
             }
+            Command::ChoosePages(pages) => document.chosen = pages,
+            Command::TurnPages(quarters) => document.turn_pages(quarters),
+            Command::DeletePages => document.delete_pages(),
+            Command::MovePages(to) => document.move_pages(to),
             Command::Undo => document.undo(),
             Command::Redo => document.redo(),
             // Ya se ejecutaron antes. Se nombran una por una para que, al agregar una orden
             // nueva, el compilador avise si falta decidir qué hace.
-            Command::PickFile
+            Command::ShowSignatures
+            | Command::PickCertificate
+            | Command::OpenCertificate
+            | Command::StartRedacting
+            | Command::AddZone(..)
+            | Command::AddSelectedZones
+            | Command::AddMatchesZones
+            | Command::RemoveZone(..)
+            | Command::CancelRedaction
+            | Command::ApplyRedaction
+            | Command::CompareWith(_)
+            | Command::CompareWithFile
+            | Command::GoToChange(_)
+            | Command::SeeInOther
+            | Command::CloseComparison
+            | Command::AddText(..)
+            | Command::UseSignature
+            | Command::ChangeSignature
+            | Command::EditSignature(_)
+            | Command::PickImage
+            | Command::SubmitSignature
+            | Command::CancelSignature
+            | Command::PlaceSignature(..)
+            | Command::ExportSummary
+            | Command::CopySummary
+            | Command::PickFile
+            | Command::InsertPdf(_)
+            | Command::OpenTool(_)
+            | Command::ChangeTool(_)
+            | Command::TypeTool(..)
+            | Command::SubmitTool
+            | Command::CancelTool
+            | Command::Unprotect
+            | Command::CancelWork
+            | Command::ShowMatches
+            | Command::SetSize(_)
             | Command::Read
             | Command::ReadFrom(..)
             | Command::PauseReading(_)
@@ -587,6 +725,13 @@ impl App {
             TextPurpose::Search => ("Buscar", document.map_or("", |d| &d.search.input)),
             TextPurpose::Password => ("Contraseña del PDF", ""),
             TextPurpose::Page => ("Ir a la página", ""),
+            TextPurpose::Pages => ("Páginas (por ejemplo, 1-3, 5)", ""),
+            TextPurpose::NewPassword => ("Contraseña nueva", ""),
+            TextPurpose::RepeatPassword => ("Repetí la contraseña", ""),
+            TextPurpose::OwnerPassword => ("Contraseña de propietario", ""),
+            TextPurpose::CertificatePassword => ("Contraseña del certificado", ""),
+            TextPurpose::Reason => ("Motivo de la firma", ""),
+            TextPurpose::Place => ("Lugar", ""),
             // Estos tienen su propio pedido, porque hace falta saber de cuál se trata.
             TextPurpose::Note
             | TextPurpose::Field
@@ -599,7 +744,12 @@ impl App {
     /// Abre una nota para escribirla.
     fn edit_note(&mut self, annotation: Annotation, is_new: bool) {
         if IS_MOBILE {
-            platform::ask_text(TextPurpose::Note, "Nota", &annotation.text);
+            let title = match annotation.kind {
+                Kind::FreeText => "Texto",
+                Kind::Note => "Nota",
+                _ => "Comentario",
+            };
+            platform::ask_text(TextPurpose::Note, title, &annotation.text);
         }
         self.model.note = Some(NoteEditor {
             text: annotation.text.clone(),
@@ -700,6 +850,7 @@ impl App {
         self.stop_reading();
         if let Some(document) = self.model.tabs.current_mut() {
             document.selection = None;
+            document.picked = None;
             self.view.presentation_started(ctx.input(|i| i.time));
             self.model.presenting = true;
             self.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -720,6 +871,7 @@ impl App {
     /// Incorpora lo que terminaron los hilos de fondo.
     fn receive(&mut self, ctx: &egui::Context) {
         if let Some(document) = self.model.tabs.current_mut() {
+            self.view.follow_pages(document);
             self.view.textures.begin_frame(ctx, document.take_images());
             document.receive_texts();
         }
@@ -732,6 +884,12 @@ impl App {
 
     /// Dibuja la ventana normal: barras, panel lateral y páginas.
     fn draw(&mut self, ui: &mut egui::Ui, out: &mut Commands) {
+        if self.model.preferences.sidebar
+            && self.model.sidebar_tab == SidebarTab::Annotations
+            && let Some(document) = self.model.tabs.current_mut()
+        {
+            document.refresh_summary();
+        }
         self.view.bars(ui, &self.model, out);
         // Recién ahora se sabe cuánto lugar queda para las páginas.
         let (room, now) = (ui.available_rect_before_wrap().size(), ui.input(|i| i.time));
@@ -814,6 +972,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.handle_events(&ctx);
         self.receive(&ctx);
+        self.finish_jobs(&ctx);
 
         let keyboard = self.keyboard(&ctx);
         self.execute_all(&ctx, keyboard);

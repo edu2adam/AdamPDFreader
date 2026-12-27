@@ -10,3 +10,7 @@
 *.jks
 *.keystore
 firma.properties
+# Ni los certificados para firmar, salvo el inventado para las pruebas.
+*.p12
+*.pfx
+!/tests/certificado.p12

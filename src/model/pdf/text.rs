@@ -43,6 +43,8 @@ pub struct PageText {
     pub links: Vec<Link>,
     /// Resaltados que ya trae el PDF.
     pub marks: Vec<Mark>,
+    /// El texto no se ve: está puesto encima de una hoja escaneada.
+    pub is_hidden: bool,
 }
 
 impl PageText {
@@ -62,7 +64,33 @@ impl PageText {
             chars: extractor.chars,
             links: doc.links(page_index),
             marks: doc.marks(page_index),
+            is_hidden: extractor.hidden > extractor.visible,
         }
+    }
+
+    /// Texto que está adentro de esos rectángulos, en un solo renglón.
+    pub fn text_in(&self, rects: &[[f32; 4]]) -> String {
+        let mut out = String::new();
+        let mut previous = None;
+        for (i, ch) in self.chars.iter().enumerate() {
+            let [x0, y0, x1, y1] = ch.rect;
+            let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            if ch.is_synthetic() || !rects.iter().any(|&r| contains(r, x, y)) {
+                continue;
+            }
+            let gap = previous.is_some_and(|p| p + 1 < i);
+            // Palabra cortada al final del renglón.
+            if gap && out.ends_with('-') && ch.c.is_lowercase() {
+                out.pop();
+            } else if (gap || ch.c.is_whitespace()) && !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            if !ch.c.is_whitespace() {
+                out.push(ch.c);
+            }
+            previous = Some(i);
+        }
+        out.trim_end().to_owned()
     }
 
     pub fn text(&self, range: Range<usize>) -> String {
@@ -153,6 +181,13 @@ pub fn contains([x0, y0, x1, y1]: [f32; 4], x: f32, y: f32) -> bool {
     (x0..=x1).contains(&x) && (y0..=y1).contains(&y)
 }
 
+/// Lugar de una letra que avanza de `start` a `end`; `up` es el alto de la tipografía.
+pub(super) fn glyph_rect(start: Point, end: Point, up: Vec2) -> [f32; 4] {
+    let bbox = Rect::from_points(start - up * 0.22, end + up * 0.8)
+        .union(Rect::from_points(start + up * 0.8, end - up * 0.22));
+    [bbox.x0, bbox.y0, bbox.x1, bbox.y1].map(|v| v as f32)
+}
+
 /// "Dispositivo" de hayro que, en vez de dibujar, anota las letras y dónde están.
 #[derive(Default)]
 struct Extractor {
@@ -161,6 +196,9 @@ struct Extractor {
     previous: Option<(Point, f64)>,
     /// Origen y largo de la última tanda, para no duplicar el texto con relleno y borde.
     last_run: Option<(Point, usize)>,
+    /// Cuántas letras no se ven, y cuántas sí.
+    hidden: usize,
+    visible: usize,
 }
 
 impl Extractor {
@@ -210,26 +248,21 @@ impl Extractor {
                 c
             };
             let start = origin + part * i as f64;
-            let bbox = Rect::from_points(start - up * 0.22, start + part + up * 0.8).union(
-                Rect::from_points(start + up * 0.8, start + part - up * 0.22),
-            );
-            self.chars.push(PageChar {
-                c,
-                rect: [
-                    bbox.x0 as f32,
-                    bbox.y0 as f32,
-                    bbox.x1 as f32,
-                    bbox.y1 as f32,
-                ],
-            });
+            let rect = glyph_rect(start, start + part, up);
+            self.chars.push(PageChar { c, rect });
         }
         self.previous = Some((origin + advance, height));
     }
 }
 
 impl<'a> Device<'a> for Extractor {
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         let glyphs = run.glyphs();
+        if matches!(mode, DrawMode::Invisible) {
+            self.hidden += glyphs.len();
+        } else {
+            self.visible += glyphs.len();
+        }
         let Some(first) = glyphs.first() else { return };
         let origin = props.transform * first.transform() * Point::ZERO;
         let this_run = (origin, glyphs.len());

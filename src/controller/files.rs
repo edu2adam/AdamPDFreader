@@ -127,6 +127,7 @@ impl App {
                 }
                 self.reopening = None;
                 self.add_document(ctx, OpenDocument::new(Arc::new(doc), source, ctx));
+                self.compare_opened(ctx);
             }
             // Se pregunta de a uno por vez.
             Err(OpenError::Password) if self.model.password.is_some() && !prompted => {
@@ -137,6 +138,7 @@ impl App {
                 if prompted {
                     self.close_password();
                 }
+                self.comparing = None;
                 // Si ya no se puede abrir, no tiene sentido seguir ofreciéndolo.
                 self.model.library.hide(&source.location);
                 let message = format!("{}: {message}", source.name);
@@ -187,6 +189,13 @@ impl App {
         let Some(document) = self.model.tabs.current_mut() else {
             return false;
         };
+        if !document.zones.is_empty() {
+            // Sería fácil creer que lo marcado ya no está.
+            let e = "Hay zonas marcadas que todavía no se censuraron. Tocá «Censurar» para quitar \
+                     lo que tapan, o «Cancelar» para dejarlo como está.";
+            self.model.error = Some((TITLE, e.into()));
+            return false;
+        }
         if !copy && !document.is_modified() {
             return true;
         }
@@ -198,7 +207,14 @@ impl App {
             .file_stem()
             .map_or_else(|| "documento".into(), |s| s.to_string_lossy());
         let copy_name = format!("{stem} (modificado).pdf");
-        let data: &[u8] = document.doc.pdf.data().as_ref();
+        let output = match document.output() {
+            Ok(output) => output,
+            Err(e) => {
+                self.model.error = Some((TITLE, e));
+                return false;
+            }
+        };
+        let data: &[u8] = &output;
 
         if IS_MOBILE {
             if let Err(e) = platform::export_file(data, &copy_name) {

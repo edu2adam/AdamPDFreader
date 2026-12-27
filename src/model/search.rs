@@ -33,6 +33,13 @@ impl Search {
         !self.query.is_empty()
     }
 
+    /// Olvida lo encontrado, para volver a buscar lo mismo.
+    pub fn restart(&mut self) {
+        self.matches.clear();
+        self.current = None;
+        self.pending_from = None;
+    }
+
     pub fn is_active(&self) -> bool {
         !self.query.is_empty()
     }
@@ -111,6 +118,52 @@ impl Search {
         }
         self.pending_from = None;
         false
+    }
+}
+
+/// Una coincidencia con las palabras que la rodean, para mostrarla en una lista.
+pub struct Context {
+    pub before: String,
+    pub found: String,
+    pub after: String,
+}
+
+/// Arma el contexto de una coincidencia, en un solo renglón.
+pub fn context(chars: &[PageChar], range: Range<usize>) -> Context {
+    const BEFORE: usize = 24;
+    const AFTER: usize = 70;
+    let line = |chars: &[PageChar]| {
+        let mut out = String::new();
+        for ch in chars {
+            if ch.c == '\n' && out.ends_with('-') {
+                out.pop();
+            } else if !ch.c.is_whitespace() {
+                out.push(ch.c);
+            } else if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        }
+        out
+    };
+    let is_space = |i: &usize| chars[*i].c.is_whitespace();
+    // Que no empiece ni termine en medio de una palabra.
+    let mut start = range.start.saturating_sub(BEFORE);
+    if start > 0 {
+        start = (start..range.start)
+            .find(is_space)
+            .map_or(range.start, |i| i + 1);
+    }
+    let mut end = (range.end + AFTER).min(chars.len());
+    if end < chars.len() {
+        end = (range.end..end).rev().find(is_space).unwrap_or(range.end);
+    }
+    let mark = |cut: bool| if cut { "…" } else { "" };
+    let before = line(&chars[start..range.start]);
+    let after = line(&chars[range.end..end]);
+    Context {
+        before: format!("{}{}", mark(start > 0), before.trim_start()),
+        found: line(&chars[range]),
+        after: format!("{}{}", after.trim_end(), mark(end < chars.len())),
     }
 }
 
@@ -202,6 +255,20 @@ mod tests {
             1
         );
         assert_eq!(search("un ejem-\nplo", "ejemplo"), vec![3..12]);
+    }
+
+    #[test]
+    fn muestra_el_contexto() {
+        let text = "Primero viene una introducción larga y el lazo de con-\ntrol cerrado, que \
+                    corrige el error medido en la salida del proceso con el tiempo muerto.";
+        let chars = page(text);
+        let found = find(&chars, &normalize_query("control")).remove(0);
+        let c = context(&chars, found);
+        assert_eq!(c.before, "…larga y el lazo de ");
+        assert_eq!(c.found, "control");
+        assert!(c.after.starts_with(" cerrado, que corrige") && c.after.ends_with('…'));
+        let c = context(&page("uno dos"), 4..7);
+        assert_eq!((&*c.before, &*c.after), ("uno ", ""));
     }
 
     #[test]

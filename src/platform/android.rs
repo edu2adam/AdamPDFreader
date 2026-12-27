@@ -6,6 +6,8 @@ use eframe::egui;
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::jint;
 use jni::{Env, EnvUnowned, JavaVM, jni_sig, jni_str};
+use std::borrow::Cow;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use winit::platform::android::activity::AndroidApp;
@@ -98,6 +100,67 @@ pub fn pick_files() -> Vec<PathBuf> {
         Ok(())
     });
     Vec::new()
+}
+
+/// Pide un PDF para agregarlo a otro. Llega como `PlatformEvent::Insert`.
+pub fn pick_insert(_ctx: &egui::Context) {
+    call_activity(|env, activity| {
+        env.call_method(activity, jni_str!("pickInsert"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// En Android el lugar se elige con [`export_folder`].
+pub fn pick_folder(_current: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// Le pide a Android que copie todos los archivos de una carpeta de la aplicación donde
+/// elija el usuario. Al terminar llega `PlatformEvent::Saved`.
+pub fn export_folder(folder: &Path) -> Result<(), String> {
+    let folder = folder.to_string_lossy().into_owned();
+    call_activity(|env, activity| {
+        let folder = env.new_string(&folder)?;
+        env.call_method(
+            activity,
+            jni_str!("saveFiles"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&folder)],
+        )?;
+        Ok(())
+    });
+    Ok(())
+}
+
+/// Pide una imagen. Llega como `PlatformEvent::Image`.
+pub fn pick_image(_ctx: &egui::Context) {
+    call_activity(|env, activity| {
+        env.call_method(activity, jni_str!("pickImage"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Pide un certificado para firmar. Llega como `PlatformEvent::Certificate`.
+pub fn pick_certificate(_ctx: &egui::Context) {
+    call_activity(|env, activity| {
+        env.call_method(activity, jni_str!("pickCertificate"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+}
+
+/// Los modelos que reconocen texto: el que encuentra los renglones y el que los lee. Van
+/// como archivos de la aplicación (ver `android/app/build.gradle`): si estuvieran en la
+/// biblioteca, se repetirían en cada arquitectura.
+pub fn ocr_models() -> Result<[Cow<'static, [u8]>; 2], String> {
+    let failed = || "No se encontraron los archivos para reconocer texto.".to_owned();
+    let app = with_shared(|s| s.app.clone()).ok_or_else(failed)?;
+    let read = |name: &std::ffi::CStr| -> Result<Cow<'static, [u8]>, String> {
+        let mut file = app.asset_manager().open(name).ok_or_else(failed)?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        Ok(Cow::Owned(data))
+    };
+    Ok([read(c"detectar.onnx")?, read(c"reconocer.onnx")?])
 }
 
 /// Vuelve a abrir un documento reciente. Llega después, como `PlatformEvent::OpenFile`.
@@ -331,6 +394,13 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeText<'l>(
             3 => TextPurpose::Note,
             4 => TextPurpose::Field,
             6 => TextPurpose::Bookmark,
+            7 => TextPurpose::Pages,
+            8 => TextPurpose::NewPassword,
+            9 => TextPurpose::RepeatPassword,
+            10 => TextPurpose::OwnerPassword,
+            11 => TextPurpose::CertificatePassword,
+            12 => TextPurpose::Reason,
+            13 => TextPurpose::Place,
             _ => TextPurpose::LongField,
         };
         push_event(PlatformEvent::Text {
@@ -392,6 +462,50 @@ pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeInsets<'l
     if let Some(ctx) = ctx {
         ctx.request_repaint();
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeInsertFile<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+    name: JString<'l>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let path = PathBuf::from(path.try_to_string(env)?);
+        let name = name.try_to_string(env)?;
+        push_event(PlatformEvent::Insert(vec![(path, name)]));
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeCertificate<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+    name: JString<'l>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let path = PathBuf::from(path.try_to_string(env)?);
+        push_event(PlatformEvent::Certificate(path, name.try_to_string(env)?));
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_adamtools_pdfreader_MainActivity_nativeImage<'l>(
+    mut env: EnvUnowned<'l>,
+    _class: JClass<'l>,
+    path: JString<'l>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        push_event(PlatformEvent::Image(path.try_to_string(env)?.into()));
+        Ok(())
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>();
 }
 
 #[unsafe(no_mangle)]

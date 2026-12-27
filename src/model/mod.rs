@@ -1,19 +1,26 @@
 //! Modelo: los datos y las reglas del programa. No dibuja ni conoce los botones.
 
+pub mod compare;
 pub mod document;
+mod edit_contents;
+mod edit_pages;
 pub mod file;
 mod history;
 pub mod layout;
 pub mod library;
 pub mod navigation;
+pub mod ocr;
 pub mod pdf;
 pub mod preferences;
 pub mod print;
 pub mod search;
 pub mod selection;
+pub mod signature;
 pub mod speech;
+pub mod summary;
 pub mod tabs;
 pub mod themes;
+pub mod tools;
 
 use document::OpenDocument;
 use eframe::egui::Id;
@@ -22,6 +29,7 @@ use library::Library;
 use pdf::annotations::Annotation;
 use preferences::Preferences;
 use print::PrintDialog;
+use signature::{Signature, SignatureEditor};
 use speech::{Reading, Voice};
 use tabs::Tabs;
 
@@ -29,8 +37,12 @@ use tabs::Tabs;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
     Select,
-    /// Anotar: resaltar, subrayar, tachar o poner notas, según las preferencias.
+    /// Anotar: resaltar, dibujar, escribir, etc., según las preferencias.
     Mark,
+    /// Elegir dónde va la firma.
+    Sign,
+    /// Marcar zonas para censurar.
+    Redact,
     Hand,
 }
 
@@ -39,6 +51,11 @@ pub enum SidebarTab {
     Pages,
     Outline,
     Bookmarks,
+    Annotations,
+    /// Resultados de la búsqueda.
+    Matches,
+    /// Diferencias con otro documento.
+    Changes,
 }
 
 /// Lo que se quería hacer cuando hubo que preguntar por los cambios sin guardar.
@@ -85,6 +102,14 @@ pub struct Model {
     pub note: Option<NoteEditor>,
     pub bookmark: Option<BookmarkEditor>,
     pub print: Option<PrintDialog>,
+    /// Diálogo de una de las herramientas.
+    pub file_tool: Option<tools::Tool>,
+    /// Trabajo largo en curso.
+    pub working: Option<tools::Working>,
+    /// Firma guardada, lista para usar.
+    pub signature: Option<Signature>,
+    /// Firma que se está creando.
+    pub signing: Option<SignatureEditor>,
     /// Lectura en voz alta en curso.
     pub reading: Option<Reading>,
     /// Voces del sistema; `None` hasta que se necesitan.
@@ -111,6 +136,10 @@ impl Model {
             note: None,
             bookmark: None,
             print: None,
+            file_tool: None,
+            working: None,
+            signature: None,
+            signing: None,
             reading: None,
             voices: None,
             presenting: false,

@@ -5,8 +5,16 @@
 //! puntos PDF (1/72"), origen arriba a la izquierda, `y` hacia abajo.
 
 pub mod annotations;
+pub mod contents;
+pub mod drawing;
 pub mod form;
+pub mod pages;
+pub mod protection;
+pub mod redact;
 pub mod render;
+pub mod rewrite;
+pub mod shrink;
+pub mod sign;
 pub mod text;
 mod update;
 

@@ -68,3 +68,9 @@ fn visuals(theme: &Theme, dark: bool) -> egui::Visuals {
     w.open.bg_stroke = border;
     v
 }
+
+/// Un color más claro, para que se lea sobre un fondo oscuro.
+pub fn lighter(color: Color32) -> Color32 {
+    let [r, g, b, _] = color.to_array().map(|c| c / 2 + 127);
+    Color32::from_rgb(r, g, b)
+}

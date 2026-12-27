@@ -1,6 +1,8 @@
 //! Las páginas del documento y lo que se hace sobre ellas con el puntero.
 
 use super::View;
+use super::advanced::{draw_changes, draw_zones};
+use super::annotate::paint;
 use super::fields::field_at;
 use super::placement::Placement;
 use super::textures::{Slot, Texture};
@@ -9,7 +11,8 @@ use crate::model::document::OpenDocument;
 use crate::model::layout::{Spread, UNITS, rotated};
 use crate::model::navigation::Navigation;
 use crate::model::pdf::LinkTarget;
-use crate::model::pdf::annotations::{Annotation, Kind, shapes};
+use crate::model::pdf::annotations::{Annotation, Kind};
+use crate::model::pdf::drawing::shapes;
 use crate::model::pdf::form::{Field, FieldKind};
 use crate::model::pdf::render::{Job, JobKind};
 use crate::model::selection::Selection;
@@ -87,6 +90,9 @@ impl View {
             });
         if let Some(offset) = navigation.pending_offset() {
             area = area.scroll_offset(offset);
+            // Si el documento se alargó, egui todavía no lo sabe: creería que se pasó del
+            // final y volvería atrás con el rebote.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
         }
         // Sin el difuminado de los bordes, que taparía parte del documento.
         ui.spacing_mut().scroll.fade.strength = 0.0;
@@ -134,6 +140,16 @@ impl View {
             let placement = self.draw_page(ui, document, page, rect, view, model.invert);
             self.draw_fields(ui, document, &placement, out);
             draw_sentence(ui, model, document, &placement);
+            self.show_drawing(ui, model, &placement);
+            if let Some(response) = self.show_picked(ui, document, &placement, out) {
+                if response.secondary_clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let (x, y) = placement.to_page(pos);
+                    self.menu_at = Some((page, x, y));
+                }
+                response.context_menu(|ui| self.context_menu(ui, document, out));
+            }
         }
         let start = shown.start;
         let neighbors = [
@@ -178,18 +194,22 @@ impl View {
             ui.separator();
         }
         if let Some(annotation) = document.annotation_at(page, x, y) {
-            let (edit, remove) = match annotation.kind {
-                Kind::Note => ("Editar nota…", "Quitar nota"),
-                Kind::Highlight => ("Comentario…", "Quitar resaltado"),
-                Kind::Underline => ("Comentario…", "Quitar subrayado"),
-                Kind::StrikeOut => ("Comentario…", "Quitar tachado"),
-            };
-            option(ui, edit, Command::EditNote(page, x, y));
-            option(ui, remove, Command::RemoveAnnotation(page, x, y));
+            match annotation.kind {
+                Kind::Note => option(ui, "Editar nota…", Command::EditNote(page, x, y)),
+                Kind::FreeText => option(ui, "Editar texto…", Command::EditNote(page, x, y)),
+                Kind::Signature => {}
+                _ => option(ui, "Comentario…", Command::EditNote(page, x, y)),
+            }
+            if annotation.kind.is_movable() && document.picked.as_ref() != Some(annotation) {
+                option(ui, "Mover", Command::Pick(Some(annotation.clone())));
+            }
+            let remove = format!("Quitar {}", annotation.kind.name().to_lowercase());
+            option(ui, &remove, Command::RemoveAnnotation(page, x, y));
             ui.separator();
         }
         option(ui, "Leer desde acá", Command::ReadFrom(page, x, y));
         option(ui, "Agregar nota acá…", Command::AddNote(page, x, y));
+        option(ui, "Escribir texto acá…", Command::AddText(page, x, y));
     }
 
     // --- Dibujo ------------------------------------------------------------------------------
@@ -268,6 +288,8 @@ impl View {
         let placement = placement(document, page, rect);
         self.draw_marks(ui, document, Slot::Page, &placement);
         self.draw_overlays(ui, document, &placement);
+        draw_changes(ui, document, &placement);
+        draw_zones(ui, document, &placement);
         placement
     }
 
@@ -344,11 +366,7 @@ impl View {
         }
         let paint = |annotation: &Annotation| {
             for shape in shapes(annotation) {
-                let [r, g, b] = shape.color;
-                let alpha = if shape.multiply { 120 } else { 255 };
-                let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
-                ui.painter()
-                    .rect_filled(placement.to_screen(shape.rect), 0.0, color);
+                paint(ui.painter(), placement, &shape);
             }
         };
         for annotation in document.pending.iter().filter(|a| a.page == page) {
@@ -361,9 +379,22 @@ impl View {
         }
     }
 
-    /// Coincidencias de la búsqueda, texto seleccionado y zona que se está marcando.
+    /// Zona que se está marcando, coincidencias de la búsqueda y texto seleccionado.
     fn draw_overlays(&self, ui: &egui::Ui, document: &OpenDocument, placement: &Placement) {
         let page = placement.page;
+        // Zona que se está marcando.
+        if let Some((p, a, b)) = self.area
+            && p == page
+        {
+            let r = Rect::from_two_pos(a, b);
+            let r = placement.to_screen([r.min.x, r.min.y, r.max.x, r.max.y]);
+            let color = if self.area_is_zone {
+                Color32::from_black_alpha(130)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 210, 0, 90)
+            };
+            ui.painter().rect_filled(r, 0.0, color);
+        }
         let Some(text) = document.texts.get(&page) else {
             return;
         };
@@ -386,14 +417,6 @@ impl View {
         }
         if let Some(range) = document.selected_range(page) {
             paint(range, Color32::from_rgba_unmultiplied(40, 120, 255, 85));
-        }
-        if let Some((p, a, b)) = self.area
-            && p == page
-        {
-            let r = Rect::from_two_pos(a, b);
-            let r = placement.to_screen([r.min.x, r.min.y, r.max.x, r.max.y]);
-            ui.painter()
-                .rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(255, 210, 0, 90));
         }
     }
 
@@ -435,23 +458,50 @@ impl View {
             self.menu_at = Some((page, x, y));
         }
 
-        // Las notas se ponen con un clic; al arrastrar, seleccionan como siempre.
         let mark = model.preferences.mark;
-        let marking = tool == Tool::Mark && mark != Kind::Note;
+        if tool == Tool::Mark && mark.is_drawing() {
+            let at = |pos: Pos2| {
+                let (page, _, x, y) = locate(pos);
+                (page, x, y)
+            };
+            self.draw_with_pointer(ui, response, at, model, document, out);
+            if response.clicked() || response.drag_started() {
+                self.finish_field(document, out);
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+            return;
+        }
+        // Las notas y los textos se ponen con un clic; al arrastrar, seleccionan como siempre.
+        let marking = tool == Tool::Mark && mark.marks_text();
         if response.drag_stopped() && marking {
             if let Some((page, a, b)) = self.area.take() {
                 let r = Rect::from_two_pos(a, b);
                 if r.width() > 3.0 && r.height() > 3.0 {
-                    out.push(Command::AddAnnotation(Annotation {
+                    out.push(Command::AddAnnotation(Annotation::new(
                         page,
-                        kind: mark,
-                        rects: vec![[r.min.x, r.min.y, r.max.x, r.max.y]],
-                        color: mark.color(model.preferences.color),
-                        text: String::new(),
-                    }));
+                        mark,
+                        vec![[r.min.x, r.min.y, r.max.x, r.max.y]],
+                        mark.color(model.preferences.color),
+                    )));
                 }
             }
             out.push(Command::MarkSelection(mark));
+            return;
+        }
+
+        let redacting = tool == Tool::Redact;
+        if response.drag_stopped() && redacting {
+            if let Some((page, a, b)) = self.area.take() {
+                let r = Rect::from_two_pos(a, b);
+                if r.width() > 2.0 && r.height() > 2.0 {
+                    let zone = [r.min.x, r.min.y, r.max.x, r.max.y];
+                    out.push(Command::AddZone(page, zone));
+                }
+            } else {
+                out.push(Command::AddSelectedZones);
+            }
             return;
         }
 
@@ -465,8 +515,13 @@ impl View {
                 let text = document.texts.get(&page);
                 // En una página escaneada no hay letras: se marca un rectángulo.
                 let no_text = text.is_some_and(|t| t.chars.is_empty());
-                self.area = (no_text && marking).then_some((page, pos2(x, y), pos2(x, y)));
-                selection = text.and_then(|t| t.caret_at(x, y)).map(|i| Selection {
+                // Al censurar, también cuando no se empieza justo sobre una letra.
+                let off_text = text.is_none_or(|t| !t.is_over_text(x, y));
+                let by_area = (no_text && marking) || (off_text && redacting);
+                self.area = by_area.then_some((page, pos2(x, y), pos2(x, y)));
+                self.area_is_zone = redacting;
+                let caret = text.filter(|_| !by_area).and_then(|t| t.caret_at(x, y));
+                selection = caret.map(|i| Selection {
                     anchor: (page, i),
                     head: (page, i),
                 });
@@ -489,6 +544,18 @@ impl View {
             return;
         }
 
+        if redacting {
+            if response.clicked() {
+                out.push(Command::Select(None));
+                self.finish_field(document, out);
+                out.push(Command::RemoveZone(page, x, y));
+            }
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            }
+            return;
+        }
+
         if response.double_clicked() {
             let word = text.and_then(|t| t.word_at(x, y));
             out.push(Command::Select(word.map(|word| Selection {
@@ -501,12 +568,22 @@ impl View {
         } else if response.clicked() {
             out.push(Command::Select(None));
             self.finish_field(document, out);
-            if let Some(field) = field {
+            let movable = annotation.filter(|a| on_page && a.kind.is_movable());
+            out.push(Command::Pick(movable.cloned()));
+            if tool == Tool::Sign {
+                if on_page {
+                    out.push(Command::PlaceSignature(page, x, y));
+                }
+            } else if movable.is_some() {
+                // Ya quedó elegida.
+            } else if let Some(field) = field {
                 self.open_field(field, out);
             } else if on_page && annotation.is_some_and(|a| a.kind == Kind::Note) {
                 out.push(Command::EditNote(page, x, y));
             } else if on_page && tool == Tool::Mark && mark == Kind::Note {
                 out.push(Command::AddNote(page, x, y));
+            } else if on_page && tool == Tool::Mark && mark == Kind::FreeText {
+                out.push(Command::AddText(page, x, y));
             } else if let Some(link) = &link {
                 out.push(Command::FollowLink(link.clone()));
             }
@@ -514,11 +591,13 @@ impl View {
 
         if response.hovered() {
             let on_text_field = |f: &Field| matches!(f.kind, FieldKind::Text { .. });
-            let icon = if field.is_some_and(on_text_field) {
+            let icon = if tool == Tool::Sign {
+                CursorIcon::Crosshair
+            } else if field.is_some_and(on_text_field) {
                 CursorIcon::Text
             } else if link.is_some()
                 || field.is_some()
-                || annotation.is_some_and(|a| a.kind == Kind::Note)
+                || annotation.is_some_and(|a| a.kind == Kind::Note || a.kind.is_movable())
             {
                 CursorIcon::PointingHand
             } else if tool == Tool::Hand {
@@ -538,7 +617,8 @@ impl View {
                 && !IS_MOBILE
             {
                 response.clone().on_hover_text_at_pointer(url);
-            } else if let Some(annotation) = annotation.filter(|a| !a.text.is_empty())
+            } else if let Some(annotation) =
+                annotation.filter(|a| !a.text.is_empty() && !a.kind.is_immediate())
                 && on_page
                 && !IS_MOBILE
             {

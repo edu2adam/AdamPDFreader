@@ -222,6 +222,12 @@ impl Navigation {
         }
     }
 
+    /// Las páginas cambiaron: hay que acomodarlas de nuevo.
+    pub fn pages_changed(&mut self) {
+        self.layout_key = None;
+        self.layout = Layout::default();
+    }
+
     /// Recalcula zoom y disposición; si cambian, conserva el punto que se está mirando.
     fn update_layout(&mut self, sizes: &[(f32, f32)], viewport: Vec2, now: f64) {
         let mut widest = 1.0_f32;

@@ -16,6 +16,15 @@ pub enum TextPurpose {
     LongField = 5,
     /// Nombre de un marcador.
     Bookmark = 6,
+    /// Páginas, como `1-3, 5`.
+    Pages = 7,
+    NewPassword = 8,
+    RepeatPassword = 9,
+    OwnerPassword = 10,
+    CertificatePassword = 11,
+    /// Motivo y lugar de una firma digital.
+    Reason = 12,
+    Place = 13,
 }
 
 /// Avisos que llegan desde el sistema (desde Android y macOS).
@@ -31,6 +40,12 @@ pub enum PlatformEvent {
         purpose: TextPurpose,
         value: String,
     },
+    /// La imagen que se pidió con [`pick_image`].
+    Image(PathBuf),
+    /// El certificado que se pidió con [`pick_certificate`], con su nombre.
+    Certificate(PathBuf, String),
+    /// Los PDF que se pidieron con [`pick_insert`], con su nombre.
+    Insert(Vec<(PathBuf, String)>),
     /// El botón o gesto Volver.
     Back,
     /// La copia que se pidió con [`export_file`] quedó guardada.

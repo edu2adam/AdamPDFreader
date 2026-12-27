@@ -1,8 +1,9 @@
 //! Cambios en el documento: anotar, quitar, completar campos, deshacer y rehacer.
 
 use super::document::OpenDocument;
-use super::pdf::annotations::{Annotation, Changes, Mark};
-use super::pdf::text::contains;
+use super::edit_contents::BodyChange;
+use super::edit_pages::PageChange;
+use super::pdf::annotations::{Annotation, Changes, Kind, Mark};
 use hayro::hayro_syntax::object::ObjectIdentifier;
 use std::sync::Arc;
 
@@ -14,30 +15,65 @@ pub(super) enum Action {
     Removed(Annotation),
     /// Se quitó una que ya estaba dentro del PDF.
     RemovedMark(Mark),
-    /// Se cambió el texto de una nota: cómo era y cómo quedó.
-    Rewritten(Annotation, Annotation),
+    /// Se cambió el texto o el lugar: cómo era y cómo quedó.
+    Changed(Annotation, Annotation),
     /// Se completó un campo: valor anterior y nuevo.
     Filled(ObjectIdentifier, String, String),
+    /// Se movieron, giraron, quitaron o agregaron páginas.
+    Pages(PageChange),
+    /// Cambió lo que dibujan algunas páginas.
+    Bodies(BodyChange),
 }
 
 impl OpenDocument {
     /// Anota un cambio nuevo. Lo que se había deshecho ya no se puede rehacer.
-    fn did(&mut self, action: Action) {
+    pub(super) fn did(&mut self, action: Action) {
         self.undo.push(action);
         self.redo.clear();
     }
 
-    fn insert(&mut self, new: &[Annotation]) {
+    /// Agrega anotaciones. `false` si hubo un error.
+    fn insert(&mut self, new: &[Annotation]) -> bool {
         for annotation in new {
-            self.pending.push(annotation.clone());
-            self.marks_changed(annotation.page);
+            let page = annotation.page;
+            if annotation.kind.is_immediate() {
+                let bytes = self.doc.with_changes(&Changes {
+                    added: std::slice::from_ref(annotation),
+                    ..Changes::default()
+                });
+                if !self.apply(bytes, &[page]) {
+                    return false;
+                }
+            } else {
+                self.pending.push(annotation.clone());
+                self.marks_changed(page);
+            }
         }
+        true
     }
 
     pub fn annotate(&mut self, new: Vec<Annotation>) {
-        if !new.is_empty() {
-            self.insert(&new);
+        if !new.is_empty() && self.insert(&new) {
             self.did(Action::Added(new));
+        }
+    }
+
+    /// Agrega un trazo a mano alzada. Si sigue al anterior, los dos son un solo dibujo.
+    pub fn draw(&mut self, stroke: Annotation, follows: bool) {
+        if follows
+            && let Some(Action::Added(list)) = self.undo.last()
+            && let [last] = &list[..]
+            && last.kind == stroke.kind
+            && (last.page, last.color, last.width) == (stroke.page, stroke.color, stroke.width)
+            && let Some(i) = self.pending.iter().rposition(|a| a == last)
+        {
+            let joined = last.joined(&stroke);
+            self.pending[i] = joined.clone();
+            self.undo.pop();
+            self.did(Action::Added(vec![joined]));
+            self.marks_changed(stroke.page);
+        } else {
+            self.annotate(vec![stroke]);
         }
     }
 
@@ -61,20 +97,38 @@ impl OpenDocument {
         marks.into_iter().rev().find(|m| m.matches(annotation))
     }
 
-    /// Cambia el texto de una anotación, esté o no guardada.
+    /// Cambia el texto de una anotación, esté o no guardada. Un texto que queda vacío se
+    /// quita.
     pub fn rewrite(&mut self, annotation: &Annotation, text: String) {
-        let new = Annotation {
-            text,
-            ..annotation.clone()
-        };
-        if new.text != annotation.text && self.swap_text(annotation, &new) {
-            self.did(Action::Rewritten(annotation.clone(), new));
+        if text.trim().is_empty() && annotation.kind == Kind::FreeText {
+            self.remove(annotation);
+            return;
+        }
+        let new = annotation.with_text(text, self.doc.sizes[annotation.page]);
+        if new.text != annotation.text {
+            self.change(annotation, new);
         }
     }
 
-    fn swap_text(&mut self, old: &Annotation, new: &Annotation) -> bool {
+    /// Mueve la anotación elegida, o le cambia el tamaño.
+    pub fn move_picked(&mut self, rect: [f32; 4]) {
+        if let Some(old) = self.picked.clone() {
+            self.change(&old, old.placed_in(rect));
+        }
+    }
+
+    fn change(&mut self, old: &Annotation, new: Annotation) {
+        if self.swap(old, &new) {
+            if self.picked.as_ref() == Some(old) {
+                self.picked = Some(new.clone());
+            }
+            self.did(Action::Changed(old.clone(), new));
+        }
+    }
+
+    fn swap(&mut self, old: &Annotation, new: &Annotation) -> bool {
         if let Some(found) = self.pending.iter_mut().rfind(|a| *a == old) {
-            found.text.clone_from(&new.text);
+            found.clone_from(new);
             self.marks_changed(old.page);
             return true;
         }
@@ -82,7 +136,7 @@ impl OpenDocument {
             return true; // ya no está
         };
         let bytes = self.doc.with_changes(&Changes {
-            texts: &[(mark, new.text.clone())],
+            edited: &[(mark, new.clone())],
             ..Changes::default()
         });
         self.apply(bytes, &[old.page])
@@ -116,6 +170,12 @@ impl OpenDocument {
         (first, self.apply(bytes, &pages))
     }
 
+    /// Lo hecho hasta acá ya no se puede deshacer.
+    pub(super) fn forget_changes(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -134,10 +194,10 @@ impl OpenDocument {
                 let ok = list.iter().rev().all(|a| self.take_out(a));
                 (list[0].page, ok)
             }
-            Action::Removed(annotation) => {
-                self.insert(std::slice::from_ref(annotation));
-                (annotation.page, true)
-            }
+            Action::Removed(annotation) => (
+                annotation.page,
+                self.insert(std::slice::from_ref(annotation)),
+            ),
             Action::RemovedMark(mark) => {
                 let page = mark.annotation.page;
                 let bytes = self.doc.with_changes(&Changes {
@@ -146,8 +206,10 @@ impl OpenDocument {
                 });
                 (page, self.apply(bytes, &[page]))
             }
-            Action::Rewritten(old, new) => (old.page, self.swap_text(new, old)),
+            Action::Changed(old, new) => (old.page, self.swap(new, old)),
             Action::Filled(group, old, _) => self.set_field(*group, old),
+            Action::Pages(change) => self.swap_pages(change, true),
+            Action::Bodies(change) => self.swap_bodies(change, true),
         };
         self.moved(action, page, ok, true);
     }
@@ -157,20 +219,30 @@ impl OpenDocument {
             return;
         };
         let (page, ok) = match &action {
-            Action::Added(list) => {
-                self.insert(list);
-                (list[0].page, true)
-            }
+            Action::Added(list) => (list[0].page, self.insert(list)),
             Action::Removed(annotation) => (annotation.page, self.take_out(annotation)),
-            Action::RemovedMark(mark) => (mark.annotation.page, self.remove_mark(mark.clone())),
-            Action::Rewritten(old, new) => (old.page, self.swap_text(old, new)),
+            Action::RemovedMark(mark) => {
+                let page = mark.annotation.page;
+                // Si también se rehizo el agregarla, ahora es otro objeto del archivo.
+                let same = self.doc.marks(page).iter().any(|m| m.id == mark.id);
+                let ok = if same {
+                    self.remove_mark(mark.clone())
+                } else {
+                    self.take_out(&mark.annotation)
+                };
+                (page, ok)
+            }
+            Action::Changed(old, new) => (old.page, self.swap(old, new)),
             Action::Filled(group, _, new) => self.set_field(*group, new),
+            Action::Pages(change) => self.swap_pages(change, false),
+            Action::Bodies(change) => self.swap_bodies(change, false),
         };
         self.moved(action, page, ok, false);
     }
 
     /// Tras deshacer o rehacer: pasa el cambio a la otra lista y muestra dónde fue.
     fn moved(&mut self, action: Action, page: usize, ok: bool, undone: bool) {
+        self.picked = None;
         if !ok {
             return;
         }
@@ -187,7 +259,7 @@ impl OpenDocument {
 
     /// La anotación que está en ese punto; si hay varias, la última que se hizo.
     pub fn annotation_at(&self, page: usize, x: f32, y: f32) -> Option<&Annotation> {
-        let hit = |a: &&Annotation| a.rects.iter().any(|&r| contains(r, x, y));
+        let hit = |a: &&Annotation| a.touches(x, y);
         let new = self.pending.iter().rev().filter(|a| a.page == page);
         let saved = self
             .texts
@@ -197,15 +269,15 @@ impl OpenDocument {
         new.chain(saved).find(hit)
     }
 
-    /// Quita la anotación que está en ese punto, sea nueva o ya guardada en el PDF.
-    pub fn remove_annotation_at(&mut self, page: usize, x: f32, y: f32) {
-        let Some(annotation) = self.annotation_at(page, x, y).cloned() else {
-            return;
-        };
-        if self.pending.contains(&annotation) {
-            self.take_out(&annotation);
-            self.did(Action::Removed(annotation));
-        } else if let Some(mark) = self.saved(&annotation)
+    /// Quita una anotación, sea nueva o ya guardada en el PDF.
+    pub fn remove(&mut self, annotation: &Annotation) {
+        if self.picked.as_ref() == Some(annotation) {
+            self.picked = None;
+        }
+        if self.pending.contains(annotation) {
+            self.take_out(annotation);
+            self.did(Action::Removed(annotation.clone()));
+        } else if let Some(mark) = self.saved(annotation)
             && self.remove_mark(mark.clone())
         {
             self.did(Action::RemovedMark(mark));

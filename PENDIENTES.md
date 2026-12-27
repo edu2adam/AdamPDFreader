@@ -25,21 +25,21 @@
 - [x] 15. Lectura en voz alta
 
 ### Estudio y trabajo
-- [ ] 16. Lista de resaltados, con exportación a texto
-- [ ] 17. Panel de resultados de búsqueda
-- [ ] 18. Dibujo a mano alzada, texto y formas
-- [ ] 19. Insertar una firma (imagen o dibujo)
+- [x] 16. Lista de resaltados, con exportación a texto
+- [x] 17. Panel de resultados de búsqueda
+- [x] 18. Dibujo a mano alzada, texto y formas
+- [x] 19. Insertar una firma (imagen o dibujo)
 
 ### Edición del archivo
-- [ ] 20. Reordenar, borrar y girar páginas
-- [ ] 21. Unir y dividir PDF
-- [ ] 22. Exportar páginas como imagen
-- [ ] 23. Comprimir
-- [ ] 24. Poner o quitar contraseña
+- [x] 20. Reordenar, borrar y girar páginas
+- [x] 21. Unir y dividir PDF
+- [x] 22. Exportar páginas como imagen
+- [x] 23. Comprimir
+- [x] 24. Poner o quitar contraseña
 
 ### Avanzadas
-- [ ] 25. OCR para documentos escaneados
-- [ ] 26. Firma digital con certificado
-- [ ] 27. Censurar datos
-- [ ] 28. Comparar dos PDF
+- [x] 25. OCR para documentos escaneados
+- [x] 26. Firma digital con certificado
+- [x] 27. Censurar datos
+- [x] 28. Comparar dos PDF
 - [ ] 29. Versión para iPhone y iPad

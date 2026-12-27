@@ -1,6 +1,6 @@
 //! Preferencias que se recuerdan entre sesiones.
 
-use super::pdf::annotations::{COLORS, Kind};
+use super::pdf::annotations::{COLORS, Kind, SIZES};
 use super::speech::{MAX_RATE, MIN_RATE};
 use super::themes::ThemeChoice;
 
@@ -10,6 +10,8 @@ pub struct Preferences {
     pub sidebar: bool,
     /// Color del resaltador: posición en [`COLORS`].
     pub color: usize,
+    /// Grosor de las líneas y tamaño de los textos: posición en [`SIZES`].
+    pub size: usize,
     /// Qué hace la herramienta de anotar.
     pub mark: Kind,
     /// Velocidad de la lectura en voz alta.
@@ -27,10 +29,14 @@ impl Preferences {
         let mark = get("anotar");
         Self {
             sidebar: get("miniaturas").map_or(sidebar_by_default, |v| v == "si"),
+            size: get("grosor")
+                .and_then(|s| s.parse().ok())
+                .filter(|&s| s < SIZES.len())
+                .unwrap_or(1),
             color: if color < COLORS.len() { color } else { 0 },
             mark: Kind::ALL
                 .into_iter()
-                .find(|k| mark.as_deref() == Some(k.subtype()))
+                .find(|k| mark.as_deref() == Some(id(*k)))
                 .unwrap_or(Kind::Highlight),
             rate: get("velocidad")
                 .and_then(|r| r.parse().ok())
@@ -47,8 +53,18 @@ impl Preferences {
         set("color", self.color.to_string());
         set("velocidad", self.rate.to_string());
         set("voz", self.voice.clone());
-        set("anotar", self.mark.subtype().into());
+        set("grosor", self.size.to_string());
+        set("anotar", id(self.mark).into());
         set("tema", self.theme.id().into());
+    }
+}
+
+/// Con qué nombre se guarda cada forma de anotar.
+fn id(kind: Kind) -> &'static str {
+    match kind {
+        // En el PDF es una clase de línea.
+        Kind::Arrow => "Arrow",
+        _ => kind.subtype(),
     }
 }
 
@@ -63,7 +79,8 @@ mod tests {
             let original = Preferences {
                 sidebar: false,
                 color: 2,
-                mark: Kind::Underline,
+                size: 0,
+                mark: Kind::Arrow,
                 rate: 1.25,
                 voice: "una\tvoz".into(),
                 theme: ThemeChoice::from_id(id),

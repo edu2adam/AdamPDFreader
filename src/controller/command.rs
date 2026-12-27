@@ -10,11 +10,14 @@ use crate::model::pdf::annotations::{Annotation, Kind};
 use crate::model::pdf::{Destination, LinkTarget};
 use crate::model::print::PrintDialog;
 use crate::model::selection::Selection;
+use crate::model::signature::SignatureEditor;
 use crate::model::themes::ThemeChoice;
+use crate::model::tools;
 use crate::model::{SidebarTab, Tool};
 use crate::platform::TextPurpose;
-use eframe::egui::Vec2;
+use eframe::egui::{self, Vec2};
 use hayro::hayro_syntax::object::ObjectIdentifier;
+use std::collections::BTreeSet;
 
 pub enum Command {
     // Archivo
@@ -82,6 +85,10 @@ pub enum Command {
     /// Busca lo escrito; si ya se había buscado, avanza (`true`) o retrocede.
     SubmitSearch(bool),
     SearchStep(bool),
+    /// Va a una coincidencia: página y número dentro de ella.
+    GoToMatch(usize, usize),
+    /// Muestra la lista de resultados en el panel lateral.
+    ShowMatches,
 
     // Selección, anotaciones y formularios
     Select(Option<Selection>),
@@ -92,6 +99,16 @@ pub enum Command {
     AddAnnotation(Annotation),
     /// Quita la anotación que está en ese punto de la página.
     RemoveAnnotation(usize, f32, f32),
+    /// Quita esta anotación.
+    Remove(Annotation),
+    /// Agrega un trazo a mano; `true` si es la continuación del anterior.
+    Draw(Annotation, bool),
+    /// Elige una anotación para moverla o quitarla.
+    Pick(Option<Annotation>),
+    MovePicked([f32; 4]),
+    RemovePicked,
+    /// Empieza a escribir un texto sobre la página.
+    AddText(usize, f32, f32),
     /// Empieza a escribir una nota nueva en ese punto.
     AddNote(usize, f32, f32),
     /// Edita el texto de la anotación que está en ese punto.
@@ -107,6 +124,72 @@ pub enum Command {
     AskField(ObjectIdentifier),
     Undo,
     Redo,
+    /// Guarda la lista de anotaciones en un archivo de texto.
+    ExportSummary,
+    CopySummary,
+
+    // Firma
+    /// Elige dónde ponerla; si todavía no hay, primero se la crea.
+    UseSignature,
+    /// Crea otra en lugar de la que hay.
+    ChangeSignature,
+    /// Cambia la que se está preparando.
+    EditSignature(SignatureEditor),
+    /// Elige una imagen para usarla de firma.
+    PickImage,
+    SubmitSignature,
+    CancelSignature,
+    PlaceSignature(usize, f32, f32),
+
+    // Páginas y herramientas
+    /// Elige páginas en el panel lateral.
+    ChoosePages(BTreeSet<usize>),
+    /// Las gira en el archivo, en cuartos de vuelta en sentido horario.
+    TurnPages(i32),
+    DeletePages,
+    /// Las lleva antes de la que ahora está en esa posición.
+    MovePages(usize),
+    /// Agrega las páginas de otros PDF en esa posición.
+    InsertPdf(usize),
+    OpenTool(tools::Tool),
+    ChangeTool(tools::Tool),
+    /// Texto escrito con el teclado del sistema (Android).
+    TypeTool(TextPurpose, String),
+    SubmitTool,
+    CancelTool,
+    Unprotect,
+    /// Comprueba las firmas digitales y las muestra.
+    ShowSignatures,
+    /// Elige el archivo del certificado para firmar.
+    PickCertificate,
+    /// Lo abre con la contraseña escrita.
+    OpenCertificate,
+
+    // Censurar
+    StartRedacting,
+    /// Marca un rectángulo de una página.
+    AddZone(usize, [f32; 4]),
+    /// Marca el texto seleccionado.
+    AddSelectedZones,
+    /// Marca todos los resultados de la búsqueda.
+    AddMatchesZones,
+    /// Quita la marca que está en ese punto.
+    RemoveZone(usize, f32, f32),
+    CancelRedaction,
+    ApplyRedaction,
+
+    // Comparar
+    /// Compara con otro documento abierto.
+    CompareWith(egui::Id),
+    /// Elige un archivo para comparar.
+    CompareWithFile,
+    GoToChange(usize),
+    /// Muestra el mismo cambio en el otro documento.
+    SeeInOther,
+    CloseComparison,
+
+    /// Interrumpe el trabajo en curso.
+    CancelWork,
 
     // Lectura en voz alta
     /// Empieza a leer, o pausa y sigue si ya estaba leyendo.
@@ -130,6 +213,8 @@ pub enum Command {
     // Aspecto
     SetTool(Tool),
     SetColor(usize),
+    /// Grosor de las líneas y tamaño de los textos.
+    SetSize(usize),
     /// Qué hace la herramienta de anotar.
     SetMark(Kind),
     SetTheme(ThemeChoice),
@@ -139,8 +224,8 @@ pub enum Command {
     ToggleFullscreen,
     ShowAbout(bool),
     DismissError,
-    /// Escape: cierra la búsqueda; si no hay, termina la lectura en voz alta; y si
-    /// tampoco, quita la selección.
+    /// Escape: suelta la anotación elegida; si no hay, cierra la búsqueda; después termina la
+    /// lectura en voz alta; y si tampoco, quita la selección.
     Escape,
     /// Pedir un texto con el teclado del sistema (Android).
     AskText(TextPurpose),
@@ -163,9 +248,20 @@ impl Commands {
 
     /// Si alguna orden usa el documento entero, como guardar o imprimir.
     pub fn needs_fields(&self) -> bool {
-        self.0
-            .iter()
-            .any(|c| matches!(c, Command::Save | Command::SaveAs | Command::Print))
+        self.0.iter().any(|c| {
+            matches!(
+                c,
+                Command::Save
+                    | Command::SaveAs
+                    | Command::Print
+                    | Command::TurnPages(_)
+                    | Command::DeletePages
+                    | Command::MovePages(_)
+                    | Command::InsertPdf(_)
+                    | Command::OpenTool(_)
+                    | Command::ApplyRedaction
+            )
+        })
     }
 
     pub fn is_empty(&self) -> bool {

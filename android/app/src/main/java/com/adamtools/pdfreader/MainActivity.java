@@ -18,6 +18,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintDocumentInfo;
 import android.print.PrintManager;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -40,6 +41,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -56,14 +58,23 @@ public class MainActivity extends NativeActivity {
 
     private static final int REQUEST_PICK = 1;
     private static final int REQUEST_SAVE = 2;
+    private static final int REQUEST_IMAGE = 3;
+    private static final int REQUEST_INSERT = 4;
+    private static final int REQUEST_FOLDER = 5;
+    private static final int REQUEST_CERTIFICATE = 6;
 
     // Mismos valores que TextPurpose en src/platform/mod.rs.
     private static final int PURPOSE_PASSWORD = 1;
     private static final int PURPOSE_PAGE = 2;
     private static final int PURPOSE_NOTE = 3;
     private static final int PURPOSE_LONG_FIELD = 5;
+    private static final int PURPOSE_NEW_PASSWORD = 8;
+    private static final int PURPOSE_CERTIFICATE_PASSWORD = 11;
 
     private static native void nativeOpenFile(String path, String name, String location);
+    private static native void nativeImage(String path);
+    private static native void nativeInsertFile(String path, String name);
+    private static native void nativeCertificate(String path, String name);
     private static native void nativeText(int purpose, String value);
     private static native void nativeBack();
     private static native void nativeSaved();
@@ -150,6 +161,22 @@ public class MainActivity extends NativeActivity {
                 && data != null && data.getData() != null) {
             importFile(data.getData());
         }
+        if (requestCode == REQUEST_INSERT && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            importInsert(data.getData());
+        }
+        if (requestCode == REQUEST_FOLDER && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            exportFiles(data.getData());
+        }
+        if (requestCode == REQUEST_CERTIFICATE && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            importCertificate(data.getData());
+        }
+        if (requestCode == REQUEST_IMAGE && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            importImage(data.getData());
+        }
         if (requestCode == REQUEST_SAVE && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             exportFile(data.getData());
@@ -214,6 +241,114 @@ public class MainActivity extends NativeActivity {
         }).start();
     }
 
+    /** Copia un PDF cuyas páginas se van a agregar al que está abierto. */
+    private void importInsert(Uri uri) {
+        new Thread(() -> {
+            try {
+                String name = displayName(uri);
+                File target = File.createTempFile("agregar", ".pdf", getCacheDir());
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(target)) {
+                    if (in == null) {
+                        throw new IOException("el origen no respondió");
+                    }
+                    copy(in, out);
+                }
+                nativeInsertFile(target.getAbsolutePath(), name);
+            } catch (IOException | RuntimeException e) {
+                nativeError("No se pudo leer el documento: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    /** Copia el certificado para firmar. Rust borra la copia apenas la lee. */
+    private void importCertificate(Uri uri) {
+        new Thread(() -> {
+            File target = new File(getCacheDir(), "certificado");
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(target)) {
+                if (in == null) {
+                    throw new IOException("el origen no respondió");
+                }
+                copy(in, out);
+            } catch (IOException | RuntimeException e) {
+                target.delete();
+                nativeError("No se pudo leer el certificado: " + e.getMessage());
+                return;
+            }
+            nativeCertificate(target.getAbsolutePath(), displayName(uri));
+        }).start();
+    }
+
+    /** Archivos que hizo Rust, a la espera de que el usuario elija la carpeta. */
+    private File exportFolder;
+
+    /** Copia los archivos preparados a la carpeta que eligió el usuario. */
+    private void exportFiles(Uri tree) {
+        File folder = exportFolder;
+        new Thread(() -> {
+            File[] files = folder == null ? null : folder.listFiles();
+            if (files == null) {
+                nativeError("No se encontraron los archivos para guardar.");
+                return;
+            }
+            Arrays.sort(files);
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(
+                    tree, DocumentsContract.getTreeDocumentId(tree));
+            try {
+                for (File file : files) {
+                    Uri target = DocumentsContract.createDocument(
+                            getContentResolver(), parent, mimeType(file.getName()),
+                            file.getName());
+                    if (target == null) {
+                        throw new IOException("la carpeta no admite archivos nuevos");
+                    }
+                    try (InputStream in = new FileInputStream(file);
+                         OutputStream out = getContentResolver().openOutputStream(target)) {
+                        if (out == null) {
+                            throw new IOException("el destino no respondió");
+                        }
+                        copy(in, out);
+                    }
+                    file.delete();
+                }
+            } catch (IOException | RuntimeException e) {
+                nativeError("No se pudo guardar: " + e.getMessage());
+                return;
+            }
+            nativeSaved();
+        }).start();
+    }
+
+    private static String mimeType(String name) {
+        if (name.endsWith(".png")) {
+            return "image/png";
+        } else if (name.endsWith(".jpg")) {
+            return "image/jpeg";
+        } else if (name.endsWith(".txt")) {
+            return "text/plain";
+        }
+        return "application/pdf";
+    }
+
+    /** Copia la imagen elegida para la firma. Siempre al mismo lugar: se usa enseguida. */
+    private void importImage(Uri uri) {
+        new Thread(() -> {
+            File target = new File(getCacheDir(), "imagen-firma");
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(target)) {
+                if (in == null) {
+                    throw new IOException("el origen no respondió");
+                }
+                copy(in, out);
+            } catch (IOException | RuntimeException e) {
+                nativeError("No se pudo leer la imagen: " + e.getMessage());
+                return;
+            }
+            nativeImage(target.getAbsolutePath());
+        }).start();
+    }
+
     /**
      * Pide conservar el permiso de lectura para poder reabrirlo otro día desde "Recientes".
      * Devuelve la dirección, o "" si no se puede (suele pasar con lo que envían otras
@@ -261,6 +396,62 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    /** Elige un PDF para agregar sus páginas al que está abierto. */
+    public void pickInsert() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            try {
+                startActivityForResult(intent, REQUEST_INSERT);
+            } catch (ActivityNotFoundException e) {
+                nativeError("Este dispositivo no tiene un selector de archivos.");
+            }
+        });
+    }
+
+    /** Pregunta en qué carpeta guardar los archivos que preparó Rust. */
+    public void saveFiles(String folder) {
+        runOnUiThread(() -> {
+            exportFolder = new File(folder);
+            try {
+                startActivityForResult(
+                        new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_FOLDER);
+            } catch (ActivityNotFoundException e) {
+                nativeError("Este dispositivo no permite elegir dónde guardar.");
+            }
+        });
+    }
+
+    /** Elige una imagen para la firma. */
+    public void pickImage() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/png", "image/jpeg"});
+            try {
+                startActivityForResult(intent, REQUEST_IMAGE);
+            } catch (ActivityNotFoundException e) {
+                nativeError("Este dispositivo no tiene un selector de archivos.");
+            }
+        });
+    }
+
+    /** Elige un certificado .p12 o .pfx. Hay aplicaciones que no saben de qué tipo es. */
+    public void pickCertificate() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            try {
+                startActivityForResult(intent, REQUEST_CERTIFICATE);
+            } catch (ActivityNotFoundException e) {
+                nativeError("Este dispositivo no tiene un selector de archivos.");
+            }
+        });
+    }
+
     /** Vuelve a abrir un documento de la lista de recientes. */
     public void reopenFile(String location) {
         runOnUiThread(() -> importFile(Uri.parse(location)));
@@ -271,7 +462,7 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> {
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/pdf");
+            intent.setType(mimeType(name));
             intent.putExtra(Intent.EXTRA_TITLE, name);
             try {
                 startActivityForResult(intent, REQUEST_SAVE);
@@ -503,7 +694,8 @@ public class MainActivity extends NativeActivity {
                 input.selectAll();
                 input.setImeOptions(EditorInfo.IME_ACTION_DONE);
             }
-            if (purpose == PURPOSE_PASSWORD) {
+            if (purpose == PURPOSE_PASSWORD || (purpose >= PURPOSE_NEW_PASSWORD
+                    && purpose <= PURPOSE_CERTIFICATE_PASSWORD)) {
                 input.setInputType(InputType.TYPE_CLASS_TEXT
                         | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             } else if (purpose == PURPOSE_PAGE) {

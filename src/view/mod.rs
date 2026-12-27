@@ -1,24 +1,32 @@
 //! Vista: dibuja el modelo y junta las órdenes del usuario. No cambia el modelo.
 
+mod advanced;
+mod annotate;
 mod dialogs;
 mod fields;
+mod lists;
 mod pages;
 mod placement;
 mod presentation;
 mod reading_bar;
 mod sidebar;
+mod signature;
 mod tab_bar;
 mod textures;
 mod theme;
 mod toolbar;
+mod tools;
 
 use crate::controller::{Command, Commands};
-use crate::model::Model;
+use crate::model::document::OpenDocument;
+use crate::model::signature::Picture;
 use crate::model::themes::ThemeChoice;
+use crate::model::{Model, Tool};
 use crate::platform::{self, IS_MOBILE};
 use eframe::egui::{self, Align, Button, Layout, Pos2, vec2};
 pub use pages::Shown;
 use std::ops::Range;
+use std::sync::Arc;
 use tab_bar::tab_bar;
 use textures::Textures;
 
@@ -34,6 +42,16 @@ pub struct View {
     page_input: Option<String>,
     /// Zona que se está marcando en una página sin texto: página y dos esquinas.
     area: Option<(usize, Pos2, Pos2)>,
+    /// Esa zona es para censurarla.
+    area_is_zone: bool,
+    /// Dibujo que se está haciendo con el puntero.
+    drawing: Option<annotate::Drawing>,
+    /// Página y momento en que se terminó el último trazo.
+    last_stroke: Option<(usize, f64)>,
+    /// Anotación que se está arrastrando.
+    moving: Option<annotate::Moving>,
+    /// Imagen elegida para la firma, lista para mostrarla.
+    signature_preview: Option<(Arc<Picture>, egui::TextureHandle)>,
     /// Campo del formulario que se está completando.
     editing: Option<fields::Editing>,
     /// Dónde se abrió el menú contextual: página y punto.
@@ -42,6 +60,15 @@ pub struct View {
     pointer_active: f64,
     thumbs_visible: Range<usize>,
     thumbs_current: usize,
+    /// Lugar donde se van a soltar las páginas que se están arrastrando.
+    drop_at: Option<usize>,
+    /// Con qué versión de las páginas se hicieron las imágenes.
+    pages_version: u32,
+    /// Lo mismo para la lista de resultados.
+    matches_visible: Range<usize>,
+    match_shown: Option<(usize, usize)>,
+    /// Diferencia a la que ya se desplazó la lista.
+    change_shown: Option<usize>,
 }
 
 impl Default for View {
@@ -51,11 +78,21 @@ impl Default for View {
             focus_search: false,
             page_input: None,
             area: None,
+            area_is_zone: false,
+            drawing: None,
+            last_stroke: None,
+            moving: None,
+            signature_preview: None,
             editing: None,
             menu_at: None,
             pointer_active: 0.0,
             thumbs_visible: 0..0,
             thumbs_current: usize::MAX,
+            drop_at: None,
+            pages_version: 0,
+            matches_visible: 0..0,
+            match_shown: None,
+            change_shown: None,
         }
     }
 }
@@ -121,6 +158,11 @@ impl View {
                 .frame(bar)
                 .show(ui, |ui| self.search_bar(ui, document, out));
         }
+        if model.tool == Tool::Redact {
+            egui::Panel::top("censura")
+                .frame(bar)
+                .show(ui, |ui| advanced::redaction_bar(ui, document, out));
+        }
         if let Some(reading) = &model.reading {
             egui::Panel::bottom("lectura")
                 .frame(bar)
@@ -166,12 +208,28 @@ impl View {
             .inner
     }
 
+    /// Si cambiaron las páginas, descarta las imágenes que ya no corresponden.
+    pub fn follow_pages(&mut self, document: &OpenDocument) {
+        if self.pages_version != document.pages_version {
+            self.pages_version = document.pages_version;
+            self.textures = Textures::default();
+            self.menu_at = None;
+            self.moving = None;
+            self.drawing = None;
+            self.match_shown = None;
+        }
+    }
+
     /// El documento deja de verse, pero sigue abierto en otra pestaña.
     pub fn park(&mut self) {
         self.textures.park();
         self.focus_search = false;
         self.editing = None;
         self.area = None;
+        self.drawing = None;
+        self.moving = None;
+        self.matches_visible = 0..0;
+        self.match_shown = None;
         // Al volver, el panel se acomoda de nuevo a la página actual.
         self.thumbs_visible = 0..0;
         self.thumbs_current = usize::MAX;

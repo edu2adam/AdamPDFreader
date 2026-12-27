@@ -99,13 +99,46 @@ impl<'a> Update<'a> {
     pub fn allow_texts(&self) -> Result<(), String> {
         if self.encrypted {
             Err(
-                "Este PDF está protegido: se puede resaltar, subrayar y tachar, pero no \
-                 escribir textos."
+                "Este PDF está protegido: se puede marcar y dibujar, pero no escribir \
+                 textos ni poner firmas."
                     .into(),
             )
         } else {
             Ok(())
         }
+    }
+
+    /// Valor de una entrada del "trailer".
+    fn trailer_entry(&self, key: &str) -> Option<Vec<u8>> {
+        let dict = format!("<<{} >>", self.trailer).into_bytes();
+        let (_, range) = dict_entries(&dict)?.into_iter().find(|(k, _)| k == key)?;
+        Some(dict[range].to_vec())
+    }
+
+    /// Objeto al que apunta una entrada del "trailer".
+    pub fn reference(&self, key: &str) -> Option<ObjectIdentifier> {
+        let value = self.trailer_entry(key)?;
+        let mut scanner = Scanner::new(&value, 0);
+        let (number, generation) = (scanner.integer()?, scanner.integer()?);
+        let number = u32::try_from(number).ok()?;
+        Some(ObjectIdentifier::new(
+            number,
+            i32::try_from(generation).ok()?,
+        ))
+    }
+
+    /// Identificador del documento, listo para escribirlo en otro "trailer".
+    pub fn id(&self) -> Option<String> {
+        String::from_utf8(self.trailer_entry("ID")?).ok()
+    }
+
+    /// Diccionario con los datos del cifrado, sin interpretar.
+    pub fn encryption(&self) -> Option<Vec<u8>> {
+        if let Some(id) = self.reference("Encrypt") {
+            let dict = self.doc.pdf.xref().get::<Dict<'_>>(id)?;
+            return Some(dict.data().to_vec());
+        }
+        self.trailer_entry("Encrypt")
     }
 
     /// Primer valor de /ID, en hexadecimal.
@@ -415,7 +448,7 @@ pub fn dict_entries(data: &[u8]) -> Option<Vec<(String, Range<usize>)>> {
 }
 
 /// Tramos de cada elemento de una lista. hayro la entrega sin los corchetes.
-fn array_items(data: &[u8]) -> Option<Vec<Range<usize>>> {
+pub fn array_items(data: &[u8]) -> Option<Vec<Range<usize>>> {
     let mut scanner = Scanner::new(data, 0);
     let mut out = Vec::new();
     loop {
@@ -424,6 +457,71 @@ fn array_items(data: &[u8]) -> Option<Vec<Range<usize>>> {
             return Some(out);
         }
         out.push(scanner.object(0)?);
+    }
+}
+
+/// Una instrucción del contenido de una página: los datos y, al final, qué hacer con ellos.
+pub struct Instruction {
+    pub operands: Vec<Range<usize>>,
+    pub operator: Range<usize>,
+}
+
+impl Instruction {
+    pub fn range(&self) -> Range<usize> {
+        let first = self.operands.first().unwrap_or(&self.operator);
+        first.start..self.operator.end
+    }
+}
+
+/// Separa el contenido de una página en instrucciones. `None` si tiene algo que no se entiende.
+pub fn instructions(data: &[u8]) -> Option<Vec<Instruction>> {
+    let mut scanner = Scanner::new(data, 0);
+    let mut out = Vec::new();
+    let mut operands = Vec::new();
+    loop {
+        scanner.skip_space();
+        let Some(first) = scanner.peek() else {
+            return Some(out);
+        };
+        let range = scanner.object(0)?;
+        let is_operator = (first.is_ascii_alphabetic() || matches!(first, b'\'' | b'"'))
+            && !matches!(&data[range.clone()], b"true" | b"false" | b"null");
+        if !is_operator {
+            operands.push(range);
+            continue;
+        }
+        let mut operator = range;
+        if &data[operator.clone()] == b"BI" {
+            operator.end = inline_image_end(data, operator.end)?;
+            scanner.at = operator.end;
+        }
+        out.push(Instruction {
+            operands: std::mem::take(&mut operands),
+            operator,
+        });
+    }
+}
+
+/// Dónde termina una imagen escrita dentro del contenido, que empieza en `BI`.
+fn inline_image_end(data: &[u8], start: usize) -> Option<usize> {
+    let mut scanner = Scanner::new(data, start);
+    loop {
+        let item = scanner.object(0)?;
+        if &data[item] == b"ID" {
+            break;
+        }
+    }
+    let mut at = scanner.at + 1;
+    loop {
+        at += find(data.get(at..)?, b"EI")?;
+        let after = data.get(at + 2..).unwrap_or_default();
+        let ends = after.first().is_none_or(u8::is_ascii_whitespace)
+            && data[at - 1].is_ascii_whitespace()
+            && after.iter().take(16).all(|b| b.is_ascii());
+        at += 2;
+        if ends {
+            return Some(at);
+        }
     }
 }
 
@@ -494,6 +592,20 @@ fn to_ascii(raw: &[u8]) -> String {
         i = end;
     }
     out
+}
+
+/// Contenido de un texto, esté escrito como `(…)` o como `<hex>`.
+pub fn string_bytes(raw: &[u8]) -> Vec<u8> {
+    let raw = raw.trim_ascii();
+    if let Some(text) = raw.strip_prefix(b"(") {
+        return unescape(text.strip_suffix(b")").unwrap_or(text));
+    }
+    let digits = raw.iter().filter_map(|&b| char::from(b).to_digit(16));
+    let digits: Vec<u8> = digits.map(|d| d as u8).collect();
+    let bytes = digits.chunks(2);
+    bytes
+        .map(|d| d[0] << 4 | d.get(1).copied().unwrap_or(0))
+        .collect()
 }
 
 /// Contenido de un texto literal, sin las barras de escape.
@@ -581,6 +693,22 @@ mod tests {
     #[test]
     fn el_id_binario_pasa_a_hexadecimal() {
         assert_eq!(to_ascii(b"[(\\101\xFF\\)\\n) <0A>]"), "[<41FF290A> <0A>]");
+    }
+
+    #[test]
+    fn separa_las_instrucciones() {
+        let data = b"q 1 0 0 1 5 5 cm BT /F1 9 Tf [(a\\)) -20 <41>] TJ (x) ' T* ET\n\
+                     BI /W 1 /H 1 /BPC 8 /CS /G ID \xFFEI\xFE EI Q";
+        let list = instructions(data).unwrap();
+        let names: Vec<&[u8]> = list.iter().map(|i| &data[i.operator.clone()]).collect();
+        assert_eq!(
+            names[..8],
+            [&b"q"[..], b"cm", b"BT", b"Tf", b"TJ", b"'", b"T*", b"ET"]
+        );
+        assert!(names[8].starts_with(b"BI") && names[8].ends_with(b"\xFE EI"));
+        assert_eq!((names[9], names.len()), (&b"Q"[..], 10));
+        assert_eq!(&data[list[4].operands[0].clone()], b"[(a\\)) -20 <41>]");
+        assert!(instructions(b"1 0 ) Tj").is_none());
     }
 
     #[test]

@@ -1,19 +1,22 @@
 //! El documento abierto: contenido, texto, búsqueda, selección y anotaciones.
 
+use super::compare::Comparison;
 use super::file::{Source, Stamp};
 use super::history::Action;
 use super::library::{Bookmark, Entry, now};
 use super::navigation::Navigation;
 use super::pdf::annotations::{Annotation, Changes, Kind};
 use super::pdf::form::Field;
+use super::pdf::redact::Zones;
 use super::pdf::render::{Job, Overlays, RenderPool, Rendered};
 use super::pdf::text::{PageText, TextWorker};
 use super::pdf::{Destination, Document};
 use super::search::Search;
 use super::selection::Selection;
+use super::summary::Summary;
 use eframe::egui;
 use hayro::hayro_syntax::object::ObjectIdentifier;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,20 +37,37 @@ pub struct OpenDocument {
     opened: u64,
     /// Páginas que marcó el usuario, en orden.
     pub bookmarks: Vec<Bookmark>,
+    /// Páginas elegidas en el panel, para girarlas, moverlas o quitarlas.
+    pub chosen: BTreeSet<usize>,
+    /// Todas las páginas que tuvo el documento, aunque después se hayan quitado.
+    pub(super) seen: HashSet<ObjectIdentifier>,
+    /// Aumenta cuando cambian las páginas: las imágenes hechas ya no corresponden.
+    pub pages_version: u32,
+    /// Contraseña que va a llevar el archivo al guardarlo.
+    pub new_password: Option<String>,
+    /// Zonas marcadas para censurar, a la espera de que se confirme.
+    pub zones: Zones,
+    /// Se censuró algo: el archivo no se puede guardar agregándole cambios al final.
+    pub(super) redacted: bool,
+    /// Diferencias con otro documento abierto.
+    pub comparison: Option<Comparison>,
     /// El usuario eligió no guardar los cambios al cerrar.
     pub abandoned: bool,
     /// Los hilos de fondo lo usan para avisar que terminaron algo.
     ctx: egui::Context,
     pool: RenderPool,
-    overlays: Overlays,
+    pub(super) overlays: Overlays,
     /// Versión de las anotaciones y los campos de cada página (0 si nunca cambiaron).
-    revisions: HashMap<usize, u32>,
+    pub(super) revisions: HashMap<usize, u32>,
     text_worker: TextWorker,
     pub texts: HashMap<usize, PageText>,
 
     pub navigation: Navigation,
     pub search: Search,
     pub selection: Option<Selection>,
+    /// Anotación elegida para moverla o quitarla.
+    pub picked: Option<Annotation>,
+    pub summary: Summary,
 
     /// Anotaciones hechas en esta sesión que todavía no están dentro de `doc`.
     pub pending: Vec<Annotation>,
@@ -72,6 +92,13 @@ impl OpenDocument {
             stable_id: doc.stable_id(),
             opened: now(),
             bookmarks: Vec::new(),
+            chosen: BTreeSet::new(),
+            seen: page_ids(&doc),
+            pages_version: 0,
+            new_password: None,
+            zones: Zones::new(),
+            redacted: false,
+            comparison: None,
             abandoned: false,
             ctx: ctx.clone(),
             pool: RenderPool::new(&doc, &overlays, ctx),
@@ -83,6 +110,8 @@ impl OpenDocument {
             navigation: Navigation::default(),
             search: Search::default(),
             selection: None,
+            picked: None,
+            summary: Summary::default(),
             pending: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -184,6 +213,13 @@ impl OpenDocument {
         self.text_worker.request(shown, true);
     }
 
+    /// Pide el texto de todo el documento, empezando por la página que se está viendo.
+    pub(super) fn request_all_texts(&mut self) {
+        let (count, from) = (self.doc.page_count(), self.navigation.current_page);
+        self.text_worker
+            .request((from..count).chain(0..from), false);
+    }
+
     /// Páginas que se terminaron de dibujar desde la última vez.
     pub fn take_images(&self) -> Vec<Rendered> {
         self.pool.poll()
@@ -220,9 +256,7 @@ impl OpenDocument {
         for (&page, text) in &self.texts {
             self.search.add_page(page, &text.chars);
         }
-        let (count, from) = (self.doc.page_count(), self.navigation.current_page);
-        self.text_worker
-            .request((from..count).chain(0..from), false);
+        self.request_all_texts();
         self.jump_to_first_match();
         true
     }
@@ -233,6 +267,13 @@ impl OpenDocument {
 
     pub fn search_step(&mut self, forward: bool) {
         self.search.step(forward, self.navigation.current_page);
+        self.show_current_match();
+    }
+
+    /// Va a la coincidencia número `index` de una página.
+    pub fn go_to_match(&mut self, page: usize, index: usize) {
+        self.search.current = Some((page, index));
+        self.search.pending_from = None;
         self.show_current_match();
     }
 
@@ -299,13 +340,7 @@ impl OpenDocument {
             };
             let rects = text.highlight_rects(range);
             if !rects.is_empty() {
-                new.push(Annotation {
-                    page,
-                    kind,
-                    rects,
-                    color: kind.color(color),
-                    text: String::new(),
-                });
+                new.push(Annotation::new(page, kind, rects, kind.color(color)));
             }
         }
         self.annotate(new);
@@ -360,22 +395,47 @@ impl OpenDocument {
                 return;
             }
         };
-        self.pool = RenderPool::new(&doc, &self.overlays, &self.ctx);
-        self.text_worker = TextWorker::new(&doc, &self.ctx);
         // El texto no cambia al anotar: solo se actualiza la lista de anotaciones.
         for &page in changed {
             if let Some(text) = self.texts.get_mut(&page) {
                 text.marks = doc.marks(page);
             }
         }
-        self.text_worker.mark_done(self.texts.keys().copied());
-        if self.search.is_active() {
-            self.text_worker.request(0..doc.page_count(), false);
-        }
-        self.doc = doc;
+        self.install(doc);
         for &page in changed {
             self.marks_changed(page);
         }
+    }
+
+    /// Pone otro documento en lugar del que hay, con hilos nuevos.
+    pub(super) fn install(&mut self, doc: Arc<Document>) {
+        self.pool = RenderPool::new(&doc, &self.overlays, &self.ctx);
+        self.text_worker = TextWorker::new(&doc, &self.ctx);
+        self.text_worker.mark_done(self.texts.keys().copied());
+        self.doc = doc;
+        if self.search.is_active() || self.summary.requested {
+            self.request_all_texts();
+        }
         self.unsaved = true;
     }
+
+    /// Hay algo nuevo para guardar.
+    pub fn changed(&mut self) {
+        self.unsaved = true;
+    }
+
+    /// Vuelve a buscar lo mismo, porque las páginas cambiaron de lugar.
+    pub(super) fn search_again(&mut self) {
+        if self.search.is_active() {
+            self.search.restart();
+            for (&page, text) in &self.texts {
+                self.search.add_page(page, &text.chars);
+            }
+        }
+    }
+}
+
+fn page_ids(doc: &Document) -> HashSet<ObjectIdentifier> {
+    let pages = doc.pdf.pages().iter();
+    pages.filter_map(|p| p.raw().obj_id()).collect()
 }

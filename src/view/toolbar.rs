@@ -1,11 +1,11 @@
 //! Barra principal, menú, controles de página y zoom, y barra de búsqueda.
 
-use super::{View, theme};
+use super::{View, theme, tools};
 use crate::controller::{Command, Commands};
 use crate::model::document::OpenDocument;
 use crate::model::layout::Spread;
 use crate::model::navigation::Fit;
-use crate::model::pdf::annotations::{COLORS, Kind};
+use crate::model::pdf::annotations::{COLORS, Kind, SIZES};
 use crate::model::themes::{THEMES, Theme, ThemeChoice};
 use crate::model::{Model, Tool};
 use crate::platform::{IS_MOBILE, TextPurpose};
@@ -33,7 +33,7 @@ impl View {
             if !model.tabs.is_empty()
                 && ui
                     .selectable_label(sidebar, label("☰", "Páginas"))
-                    .on_hover_text("Mostrar u ocultar las miniaturas y el índice (F4)")
+                    .on_hover_text("Mostrar u ocultar el panel: páginas, índice, marcadores y anotaciones (F4)")
                     .clicked()
             {
                 out.push(Command::SetSidebar(!sidebar));
@@ -230,7 +230,7 @@ impl View {
                     out.push(Command::AskText(TextPurpose::Search));
                 }
             } else {
-                let width = (ui.available_width() - 210.0).clamp(80.0, 280.0);
+                let width = (ui.available_width() - 245.0).clamp(80.0, 280.0);
                 let mut text = search.input.clone();
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut text)
@@ -264,6 +264,14 @@ impl View {
                 .clicked()
             {
                 out.push(Command::SearchStep(true));
+            }
+            if search.is_active()
+                && ui
+                    .button("☰")
+                    .on_hover_text("Ver todos los resultados en una lista")
+                    .clicked()
+            {
+                out.push(Command::ShowMatches);
             }
             if search.is_active() {
                 let searching = document.texts_loaded() < document.doc.page_count();
@@ -305,6 +313,13 @@ fn mark_name(kind: Kind) -> (&'static str, &'static str) {
         Kind::Underline => ("U\u{332}", "Subrayar"),
         Kind::StrikeOut => ("S\u{336}", "Tachar"),
         Kind::Note => ("💬", "Nota"),
+        Kind::Ink => ("✏", "Dibujar"),
+        Kind::Line => ("—", "Línea"),
+        Kind::Arrow => ("↗", "Flecha"),
+        Kind::Rectangle => ("◻", "Rectángulo"),
+        Kind::Ellipse => ("○", "Elipse"),
+        Kind::FreeText => ("T", "Texto"),
+        Kind::Signature => ("✒", "Firmar"),
     }
 }
 
@@ -323,6 +338,13 @@ fn mark_controls(
         Kind::Underline => "Marcá el texto con el puntero (Ctrl+U subraya la selección)",
         Kind::StrikeOut => "Marcá el texto con el puntero (Ctrl+T tacha la selección)",
         Kind::Note => "Hacé clic en la página donde quieras la nota",
+        Kind::Ink => "Dibujá sobre la página con el puntero",
+        Kind::Line | Kind::Arrow => "Arrastrá de una punta a la otra (con Mayús sale derecha)",
+        Kind::Rectangle | Kind::Ellipse => {
+            "Arrastrá de una esquina a la otra (con Mayús sale regular)"
+        }
+        Kind::FreeText => "Hacé clic en la página donde quieras escribir",
+        Kind::Signature => "",
     };
     if ui
         .selectable_label(model.tool == Tool::Mark, label)
@@ -335,20 +357,47 @@ fn mark_controls(
     let color = model.preferences.color;
     ui.menu_button(swatch(color), |ui| {
         for kind in Kind::ALL {
+            if kind == Kind::Signature {
+                continue; // es de otra forma: está más abajo
+            }
+            if kind == Kind::Ink {
+                ui.separator();
+            }
             if ui.radio(mark == kind, mark_name(kind).1).clicked() {
                 out.push(Command::SetMark(kind));
                 ui.close();
             }
         }
         ui.separator();
-        for (i, (name, ..)) in COLORS.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(swatch(i));
-                if ui.radio(color == i, *name).clicked() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (i, (name, ..)) in COLORS.iter().enumerate() {
+                let button = ui.selectable_label(color == i, swatch(i));
+                if button.on_hover_text(*name).clicked() {
                     out.push(Command::SetColor(i));
                     ui.close();
                 }
+            }
+        });
+        if mark.is_drawing() || mark == Kind::FreeText {
+            ui.horizontal(|ui| {
+                for (i, (name, ..)) in SIZES.iter().enumerate() {
+                    let selected = model.preferences.size == i;
+                    if ui.selectable_label(selected, *name).clicked() {
+                        out.push(Command::SetSize(i));
+                        ui.close();
+                    }
+                }
             });
+        }
+        ui.separator();
+        if ui.button("✒ Firmar").clicked() {
+            out.push(Command::UseSignature);
+            ui.close();
+        }
+        if model.signature.is_some() && ui.button("Cambiar mi firma…").clicked() {
+            out.push(Command::ChangeSignature);
+            ui.close();
         }
     })
     .response
@@ -388,6 +437,7 @@ fn main_menu(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
                 out.push(Command::Print);
                 ui.close();
             }
+            ui.menu_button("Herramientas", |ui| tools::menu(ui, document, out));
             ui.separator();
             if ui
                 .add_enabled(document.can_undo(), Button::new("↩ Deshacer"))
@@ -416,10 +466,10 @@ fn main_menu(ui: &mut egui::Ui, model: &Model, out: &mut Commands) {
                 out.push(Command::Read);
                 ui.close();
             }
-            if ui.button("⟳ Girar a la derecha").clicked() {
+            if ui.button("⟳ Girar la vista a la derecha").clicked() {
                 out.push(Command::Rotate(1));
             }
-            if ui.button("⟲ Girar a la izquierda").clicked() {
+            if ui.button("⟲ Girar la vista a la izquierda").clicked() {
                 out.push(Command::Rotate(3));
             }
             ui.separator();

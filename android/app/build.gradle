@@ -35,8 +35,15 @@ android {
         applicationId = 'com.adamtools.pdfreader'
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = '0.5.0'
+        versionCode = 11
+        versionName = '0.8.0'
+    }
+
+    // Los modelos que reconocen texto son los mismos en todos los sistemas.
+    sourceSets {
+        main {
+            assets.srcDirs += ['../../modelos']
+        }
     }
 
     signingConfigs {

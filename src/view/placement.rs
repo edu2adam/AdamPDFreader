@@ -25,7 +25,14 @@ impl Placement {
         (p.x as f32, p.y as f32)
     }
 
-    /// Del espacio de página a la pantalla.
+    /// Un punto del espacio de página en la pantalla.
+    pub fn point(self, [x, y]: [f32; 2]) -> Pos2 {
+        let p =
+            rotation_transform(self.rotation, self.size) * kurbo::Point::new(x.into(), y.into());
+        self.rect.min + vec2(p.x as f32, p.y as f32) * self.scale
+    }
+
+    /// Un rectángulo del espacio de página en la pantalla.
     pub fn to_screen(self, [x0, y0, x1, y1]: [f32; 4]) -> Rect {
         let r = rotation_transform(self.rotation, self.size).transform_rect_bbox(kurbo::Rect::new(
             x0.into(),

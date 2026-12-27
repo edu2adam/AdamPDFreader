@@ -6,3 +6,6 @@
 gradlew text eol=lf
 *.bat text eol=crlf
 *.jar binary
+*.onnx binary
+*.ttf binary
+*.p12 binary

@@ -1,6 +1,6 @@
 [package]
 name = "adam-pdf-reader"
-version = "0.5.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Lector de PDF multiplataforma escrito en Rust (Windows, Linux, macOS y Android)"
@@ -17,13 +17,32 @@ name = "AdamPDFreader"
 path = "src/main.rs"
 
 [dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
 # Incluye los íconos de los botones; sin esto dependen de las tipografías del sistema.
 egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Firma digital: leer el certificado, firmar y comprobar firmas.
+cms = "0.2"
+p12-keystore = "0.2"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+rsa = { version = "0.9", features = ["sha2"] }
+x509-cert = "0.2"
+getrandom = "0.4"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hayro = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 log = "0.4"
+md-5 = "0.10"
+# Corre los modelos que reconocen texto en las páginas escaneadas.
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.28"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.10", features = ["oid"] }
+similar = "3"
 unicode-normalization = "0.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -39,7 +58,6 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "x11",
 ] }
 env_logger = { version = "0.11", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.18"
 
 [target.'cfg(target_os = "android")'.dependencies]

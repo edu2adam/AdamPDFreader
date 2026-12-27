@@ -1,6 +1,7 @@
 //! Teclado: traduce las teclas a órdenes.
 
 use super::{App, Command, Commands};
+use crate::model::SidebarTab;
 use crate::model::navigation::Fit;
 use crate::model::pdf::annotations::Kind;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, vec2};
@@ -32,6 +33,9 @@ impl App {
             && self.model.note.is_none()
             && self.model.print.is_none()
             && self.model.bookmark.is_none()
+            && self.model.signing.is_none()
+            && self.model.file_tool.is_none()
+            && self.model.working.is_none()
         {
             self.shortcuts(ctx, &mut out);
         }
@@ -133,6 +137,17 @@ impl App {
         }
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
             out.push(Command::CopySelection);
+        }
+        if pressed(plain(Key::Delete)) || pressed(plain(Key::Backspace)) {
+            let document = self.model.tabs.current();
+            let pages = self.model.preferences.sidebar
+                && self.model.sidebar_tab == SidebarTab::Pages
+                && document.is_some_and(|d| d.picked.is_none() && !d.chosen.is_empty());
+            out.push(if pages {
+                Command::DeletePages
+            } else {
+                Command::RemovePicked
+            });
         }
         if pressed(ctrl_shift(Key::Z)) || pressed(ctrl(Key::Y)) {
             out.push(Command::Redo);

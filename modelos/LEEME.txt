@@ -1,0 +1,7 @@
+Modelos de PaddleOCR (PP-OCRv5): Copyright (c) PaddlePaddle Authors.
+Licencia Apache 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Convertidos a ONNX por oar-ocr: https://github.com/GreatV/oar-ocr
+
+detectar.onnx    pp-ocrv5_mobile_det
+reconocer.onnx   latin_pp-ocrv5_mobile_rec
+letras.txt       ppocrv5_latin_dict

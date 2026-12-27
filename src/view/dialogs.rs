@@ -1,14 +1,15 @@
 //! Diálogos y avisos.
 
-use super::View;
+use super::{View, tools};
 use crate::controller::{Command, Commands};
+use crate::model::pdf::annotations::Kind;
 use crate::model::print::{PrintDialog, Range, parse_pages};
 use crate::model::{BookmarkEditor, Model, NoteEditor, PasswordPrompt};
 use crate::platform::{IS_MOBILE, TextPurpose};
 use eframe::egui::{self, Key, Modifiers, vec2};
 
 impl View {
-    pub fn dialogs(&self, ctx: &egui::Context, model: &Model, out: &mut Commands) {
+    pub fn dialogs(&mut self, ctx: &egui::Context, model: &Model, out: &mut Commands) {
         if let Some(prompt) = &model.password {
             password(ctx, prompt, out);
         }
@@ -25,6 +26,17 @@ impl View {
         }
         if let (Some(dialog), Some(document)) = (&model.print, model.tabs.current()) {
             print(ctx, dialog, document.doc.page_count(), out);
+        }
+        if let Some(tool) = &model.file_tool {
+            tools::dialog(ctx, model, tool, out);
+        }
+        if let Some(work) = &model.working {
+            tools::working(ctx, work, out);
+        }
+        if let Some(editor) = &model.signing {
+            self.signature(ctx, editor, out);
+        } else {
+            self.signature_preview = None;
         }
         if model.leaving.is_some() && model.error.is_none() {
             let name = model.tabs.current().map_or("", |d| &d.name);
@@ -113,7 +125,12 @@ fn note(ctx: &egui::Context, editor: &NoteEditor, out: &mut Commands) {
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::unique("note")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.heading(if editor.is_new { "Nota nueva" } else { "Nota" });
+        ui.heading(match editor.annotation.kind {
+            Kind::FreeText => "Texto sobre la página",
+            Kind::Note if editor.is_new => "Nota nueva",
+            Kind::Note => "Nota",
+            _ => "Comentario",
+        });
         ui.add_space(6.0);
         // Antes que el campo, que si no lo tomaría como un renglón nuevo.
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
