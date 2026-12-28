@@ -365,7 +365,7 @@ impl App {
         }
     }
 
-    /// Texto escrito con el teclado del sistema para uno de los diálogos (Android).
+    /// Texto escrito con el teclado del sistema para uno de los diálogos (Android y iPhone).
     fn type_tool(&mut self, purpose: TextPurpose, text: String) {
         match (&mut self.model.file_tool, purpose) {
             (Some(Tool::Images(tool)), TextPurpose::Pages) => {

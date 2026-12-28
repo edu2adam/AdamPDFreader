@@ -27,7 +27,7 @@ pub enum TextPurpose {
     Place = 13,
 }
 
-/// Avisos que llegan desde el sistema (desde Android y macOS).
+/// Avisos que llegan desde el sistema.
 #[derive(Debug)]
 pub enum PlatformEvent {
     OpenFile {
@@ -78,28 +78,33 @@ mod android;
 #[cfg(target_os = "android")]
 pub use android::*;
 
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::*;
+
 #[cfg(target_os = "macos")]
 mod macos;
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "print_unix.rs"]
 mod print;
 #[cfg(windows)]
 #[path = "print_windows.rs"]
 mod print;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use print::{OWN_PRINT_DIALOG, find_printers, print};
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "speech_unix.rs"]
 mod speech;
 #[cfg(windows)]
 #[path = "speech_windows.rs"]
 mod speech;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use speech::{NO_VOICES, find_voices, speak, stop_speaking};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use desktop::*;

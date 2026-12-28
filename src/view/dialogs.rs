@@ -13,7 +13,7 @@ impl View {
         if let Some(prompt) = &model.password {
             password(ctx, prompt, out);
         }
-        // En Android la nota se escribe en un diálogo del sistema.
+        // En el teléfono la nota se escribe en un diálogo del sistema.
         if let Some(editor) = &model.note
             && !IS_MOBILE
         {

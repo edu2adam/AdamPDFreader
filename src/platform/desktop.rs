@@ -97,7 +97,7 @@ pub fn pick_folder(current: &Path) -> Option<PathBuf> {
     dialog.pick_folder()
 }
 
-/// Solo existe en Android; en escritorio los archivos ya están en su lugar.
+/// Solo existe en Android e iPhone; en escritorio los archivos ya están en su lugar.
 pub fn export_folder(_folder: &Path) -> Result<(), String> {
     Err("No disponible en este sistema.".into())
 }
@@ -167,7 +167,7 @@ pub fn save_dialog(current: &Path, name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Solo existe en Android; en escritorio se escribe directamente el archivo.
+/// Solo existe en Android e iPhone; en escritorio se escribe directamente el archivo.
 pub fn export_file(_data: &[u8], _name: &str) -> Result<(), String> {
     Err("No disponible en este sistema.".into())
 }

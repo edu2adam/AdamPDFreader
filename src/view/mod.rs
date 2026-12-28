@@ -119,6 +119,13 @@ impl View {
         let insets = platform::insets();
         let ppp = ui.ctx().pixels_per_point();
         let bar_color = theme::color(theme::current(model.preferences.theme, ui).bar);
+        // En el iPhone esos lugares los descuenta egui, y hay que pintarlos aparte.
+        let screen = ui.ctx().viewport_rect();
+        if screen != ui.ctx().content_rect() {
+            ui.painter()
+                .with_clip_rect(screen)
+                .rect_filled(screen, 0.0, bar_color);
+        }
         let background = egui::Frame::NONE.fill(bar_color);
         for (panel, size) in [
             (egui::Panel::top("inset_top"), insets.top),

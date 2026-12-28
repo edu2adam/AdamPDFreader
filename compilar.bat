@@ -67,7 +67,7 @@ echo   9. Crear la firma de Android (una sola vez)
 echo  10. Copiar la firma a GitHub
 echo   0. Salir
 echo.
-echo   macOS no se puede compilar desde Windows: sale por GitHub.
+echo   Mac y iPhone no se pueden compilar desde Windows: salen por GitHub.
 echo.
 set "OPCION="
 set /p "OPCION=  Elegi una opcion: "

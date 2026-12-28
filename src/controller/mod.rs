@@ -53,17 +53,17 @@ pub struct App {
     comparing: Option<(egui::Id, bool)>,
     /// Número de la última frase que se le pidió a la voz.
     spoken: u32,
-    /// Preferencias ya guardadas, donde no las guarda la interfaz (Android).
+    /// Preferencias ya guardadas, donde no las guarda la interfaz (Android y iPhone).
     saved_preferences: Option<Preferences>,
-    /// Documento que se está guardando con el diálogo del sistema (Android).
+    /// Documento que se está guardando con el diálogo del sistema (Android y iPhone).
     saving: Option<egui::Id>,
-    /// Reciente que se le pidió al sistema (Android).
+    /// Reciente que se le pidió al sistema (Android y iPhone).
     reopening: Option<String>,
     /// El usuario ya decidió qué hacer con los cambios: se puede cerrar.
     allow_close: bool,
     /// Si la ventana ya estaba en pantalla completa antes de presentar.
     was_fullscreen: bool,
-    /// Campo cuyo texto se le pidió al sistema (Android).
+    /// Campo cuyo texto se le pidió al sistema (Android y iPhone).
     asked_field: Option<ObjectIdentifier>,
     /// Último paso dado con la rueda durante una presentación.
     last_wheel: f64,
@@ -257,7 +257,7 @@ impl App {
         } else if model.signing.is_some() {
             model.signing = None;
         } else if !IS_MOBILE && model.note.is_some() {
-            // En Android la nota se escribe en un diálogo del sistema.
+            // En el teléfono la nota se escribe en un diálogo del sistema.
             model.note = None;
         } else if !IS_MOBILE && model.bookmark.is_some() {
             model.bookmark = None;

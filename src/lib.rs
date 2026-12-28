@@ -14,5 +14,7 @@ pub mod view;
 
 pub const APP_NAME: &str = "AdamPDFreader";
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use platform::run_desktop;
+#[cfg(target_os = "ios")]
+pub use platform::run_ios;

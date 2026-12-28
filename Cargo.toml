@@ -1,9 +1,9 @@
 [package]
 name = "adam-pdf-reader"
-version = "0.8.0"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Lector de PDF multiplataforma escrito en Rust (Windows, Linux, macOS y Android)"
+description = "Lector de PDF multiplataforma escrito en Rust (Windows, Linux, macOS, Android, iPhone y iPad)"
 publish = false
 default-run = "AdamPDFreader"
 
@@ -45,7 +45,7 @@ sha2 = { version = "0.10", features = ["oid"] }
 similar = "3"
 unicode-normalization = "0.1"
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = [
     "accesskit",
     "clipboard",
@@ -72,6 +72,23 @@ eframe = { version = "0.38.1", default-features = false, features = [
 jni = "0.22"
 # Misma versión que usa eframe: solo se nombra para el tipo `AndroidApp`.
 winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "wgpu",
+] }
+# Mismas versiones que ya usa eframe.
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-avf-audio = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
+objc2-ui-kit = { version = "0.3", features = ["objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

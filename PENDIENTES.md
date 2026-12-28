@@ -5,7 +5,7 @@
 - [x] 2. Arreglar el bug de Android: pantalla en blanco al salir con Volver y abrir otro PDF
 - [x] 3. Firma fija para el APK
 - [x] 4. Reordenar el proyecto con Modelo-Vista-Controlador
-- [ ] 30. Reactivar la versión de Mac en GitHub (en pausa: falta el mensaje de error)
+- [ ] 30. Reactivar la versión de Mac en GitHub (hecho; falta ver que compile)
 
 ## Prioridad media
 - [x] 5. Adaptar los temas de `src/themes`
@@ -42,4 +42,4 @@
 - [x] 26. Firma digital con certificado
 - [x] 27. Censurar datos
 - [x] 28. Comparar dos PDF
-- [ ] 29. Versión para iPhone y iPad
+- [ ] 29. Versión para iPhone y iPad (hecha; falta ver que compile y probarla)

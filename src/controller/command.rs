@@ -120,7 +120,7 @@ pub enum Command {
     Fill(ObjectIdentifier, String),
     /// Va hasta la página de un campo, si no se ve.
     ShowField(ObjectIdentifier),
-    /// Pide el texto de un campo con el teclado del sistema (Android).
+    /// Pide el texto de un campo con el teclado del sistema (Android y iPhone).
     AskField(ObjectIdentifier),
     Undo,
     Redo,
@@ -153,7 +153,7 @@ pub enum Command {
     InsertPdf(usize),
     OpenTool(tools::Tool),
     ChangeTool(tools::Tool),
-    /// Texto escrito con el teclado del sistema (Android).
+    /// Texto escrito con el teclado del sistema (Android y iPhone).
     TypeTool(TextPurpose, String),
     SubmitTool,
     CancelTool,
@@ -227,7 +227,7 @@ pub enum Command {
     /// Escape: suelta la anotación elegida; si no hay, cierra la búsqueda; después termina la
     /// lectura en voz alta; y si tampoco, quita la selección.
     Escape,
-    /// Pedir un texto con el teclado del sistema (Android).
+    /// Pedir un texto con el teclado del sistema (Android y iPhone).
     AskText(TextPurpose),
 }
 

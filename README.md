@@ -1,6 +1,6 @@
 # AdamPDFreader
 
-Lector de PDF escrito en Rust para **Windows, Linux, macOS y Android**, con el mismo código para todos.
+Lector de PDF escrito en Rust para **Windows, Linux, macOS, Android, iPhone y iPad**, con el mismo código para todos.
 
 ## Qué hace
 
@@ -26,6 +26,7 @@ Lector de PDF escrito en Rust para **Windows, Linux, macOS y Android**, con el m
 - PDF con contraseña.
 - 35 temas de colores, además de seguir el claro u oscuro del sistema, e inversión de colores de la página.
 - En escritorio: abrir desde el diálogo, arrastrando o con `AdamPDFreader archivo.pdf`. En Mac, también desde Finder.
+- En iPhone y iPad: desde la aplicación Archivos, «Compartir» y «Abrir con…».
 - En Android: selector del sistema y "Abrir con…". No pide permisos. El botón Volver cierra lo que esté abierto (menú, búsqueda, presentación) y después deja la aplicación en segundo plano, con el documento donde estaba.
 
 ### Atajos
@@ -72,7 +73,7 @@ La opción 6 (`compilar.bat revisar`) muestra qué está instalado y cómo insta
 | Linux | WSL con Rust y `build-essential`, o Docker abierto |
 | Android | Java 17 o posterior y el SDK, que descarga la opción 7 (`compilar.bat preparar-android`) |
 
-macOS solo se puede compilar en una Mac o en GitHub.
+Las versiones de Mac, iPhone y iPad solo se pueden compilar en una Mac o en GitHub.
 
 Lo que sigue explica cómo compilar cada sistema a mano.
 
@@ -106,6 +107,23 @@ sh empaquetado/macos.sh             # arma dist/AdamPDFreader.app
 
 La aplicación no está firmada con una cuenta de desarrollador de Apple. En otra Mac, la primera vez hay que autorizarla en Ajustes → Privacidad y seguridad.
 
+### iPhone y iPad (iOS 15 o posterior)
+
+En una Mac, con Xcode 26:
+
+```
+rustup target add aarch64-apple-ios
+cargo build --release --target aarch64-apple-ios
+sh empaquetado/ios.sh               # arma dist/AdamPDFreader-ios.ipa
+```
+
+No usar Xcode 27 por ahora: exige a las aplicaciones un ciclo de vida (UIScene) que la biblioteca de ventanas todavía no tiene, y la aplicación no arrancaría.
+
+El `.ipa` sale **sin firmar**, y un iPhone solo instala aplicaciones firmadas. Desde Windows se puede firmar e instalar por cable con [Sideloadly](https://sideloadly.org) y una cuenta de Apple:
+
+- Con una cuenta gratuita deja de abrir a los 7 días, y hay que volver a instalarla.
+- Con el programa de desarrolladores de Apple, que es pago, dura un año.
+
 ### Android (8.0 o posterior)
 
 1. Instalar [Android Studio](https://developer.android.com/studio) y, en su SDK Manager, *Android 16 (API 36)*, *Build-Tools 36.0.0* y *NDK 28.2.13676358*.
@@ -127,6 +145,8 @@ Para que GitHub use la misma firma, `compilar.bat firma-github` guía la carga d
 ### Todos a la vez, sin instalar nada
 
 Subiendo el proyecto a GitHub, `.github/workflows/compilar.yml` compila todo en cada cambio. Los programas se descargan desde la pestaña *Actions* → ejecución → *Artifacts*.
+
+Las versiones de Mac y de iPhone pueden fallar sin frenar a las demás. En ese caso, el motivo aparece en el resumen de la ejecución. Las capturas de cada una abierta con un PDF quedan en `pruebas-macos` y `pruebas-ios`.
 
 ## Organización del código
 
@@ -181,7 +201,7 @@ Para agregar una función: se suma la orden en `command.rs`, se decide qué hace
 | **`src/themes/`** | Colores de cada tema. `build.rs` los incorpora al compilar: para agregar uno, se suma su archivo y se lo nombra en `temas.json` |
 | `modelos/` | Modelos que reconocen texto. Van dentro del programa; en Android, dentro del APK |
 | `compilar.bat` | Compila para cada sistema desde Windows |
-| `empaquetado/` | Archivos e instaladores para Linux y macOS |
+| `empaquetado/` | Archivos e instaladores para Linux, macOS, iPhone y iPad |
 | `android/` | Proyecto de Android y su única clase Java |
 | `tests/` | Pruebas con PDF reales (`cargo test`) |
 
@@ -197,7 +217,8 @@ Los modelos de `modelos/` son de [PaddleOCR](https://github.com/PaddlePaddle/Pad
 - Al comprimir no se tocan las imágenes en CMYK, en blanco y negro puro ni con paleta.
 - Los formularios no hacen cálculos automáticos (JavaScript) ni validan lo escrito.
 - Los textos sobre la página usan una sola tipografía (Helvetica), con las letras de los idiomas de Europa occidental.
-- En Android quedan hasta cinco documentos abiertos, y lo que envía otra aplicación (por ejemplo, un mensaje) normalmente no se puede reabrir desde Recientes.
+- En Android, iPhone y iPad quedan hasta cinco documentos abiertos, y lo que envía otra aplicación (por ejemplo, un mensaje) normalmente no se puede reabrir desde Recientes.
+- En iPhone y iPad los cambios también se guardan como una copia, y la aplicación no se probó todavía en un equipo real.
 - De los temas se usan los colores, no los efectos (degradados, resplandores, tipografías).
 - En Android los cambios se guardan siempre como una copia, en el lugar que elija el usuario.
 - La lectura en voz alta dice «fórmula» en lugar de las ecuaciones, y puede desordenar tablas y páginas con varias columnas. En Linux necesita `speech-dispatcher` o `espeak-ng`. En Android se detiene al pasar a otra aplicación, y solo ofrece voces que funcionan sin internet.
