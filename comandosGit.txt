@@ -1,0 +1,9 @@
+cd "E:\Proyectos\AdamPDFreader"
+
+git status
+git add .
+git commit -m "FINAL?"
+git push origin main
+git tag v0.10.1
+git push origin v0.10.1
+

@@ -22,8 +22,6 @@ jobs:
           - { nombre: windows, sistema: windows-latest }
           - { nombre: windows-arm, sistema: windows-11-arm } #Lo acabo de agregar en esta versión
           - { nombre: linux, sistema: ubuntu-22.04 } # más viejo = compatible con más distribuciones
-          # En pausa: GitHub no la está pudiendo compilar. Para reactivarla, quitar el #.
-          #- { nombre: macos, sistema: macos-latest }
     defaults:
       run:
         shell: bash
@@ -48,22 +46,149 @@ jobs:
           rm -r dist/tmp
           sh empaquetado/linux-deb.sh target/release/AdamPDFreader dist/AdamPDFreader-linux.deb
 
-      - name: Armar .app universal, Intel y Apple Silicon (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --locked --bin AdamPDFreader --target x86_64-apple-darwin
-          cargo build --release --locked --bin AdamPDFreader --target aarch64-apple-darwin
-          lipo -create -output target/AdamPDFreader \
-            target/x86_64-apple-darwin/release/AdamPDFreader \
-            target/aarch64-apple-darwin/release/AdamPDFreader
-          sh empaquetado/macos.sh target/AdamPDFreader
-          cd dist && ditto -c -k --keepParent AdamPDFreader.app AdamPDFreader-macos.zip && rm -r AdamPDFreader.app
-
       - uses: actions/upload-artifact@v4
         with:
           name: AdamPDFreader-${{ matrix.nombre }}
           path: dist/*
+          if-no-files-found: error
+
+  # Mac, iPhone y iPad. Va aparte y puede fallar sin frenar a los demás: en ese caso, la
+  # versión se publica sin ella. El motivo queda en el resumen de la ejecución.
+  apple:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }} # las etiquetas no compilan: publican
+    name: ${{ matrix.nombre }}
+    # Versión fija: con «macos-latest», un cambio de GitHub puede romper la compilación.
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        nombre: [macos, ios]
+    defaults:
+      run:
+        shell: bash # así, si falla el primer comando de una cadena, falla el paso
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar Xcode y Rust
+        run: |
+          # Tiene que ser el 26: hecha con el 27, la aplicación de iPhone no arranca hasta
+          # que winit se adapte (Apple exige otro ciclo de vida, UIScene).
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          {
+            sw_vers
+            xcodebuild -version
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add x86_64-apple-darwin aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+            rustc --version
+          } 2>&1 | tee registro.txt
+
+      # --- Mac ---
+      - name: Compilar para Mac, Intel y Apple Silicon
+        if: matrix.nombre == 'macos'
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --bin AdamPDFreader --target $t 2>&1 | tee -a registro.txt
+          done
+          {
+            lipo -create -output target/AdamPDFreader \
+              target/x86_64-apple-darwin/release/AdamPDFreader \
+              target/aarch64-apple-darwin/release/AdamPDFreader
+            sh empaquetado/macos.sh target/AdamPDFreader
+            (cd dist && ditto -c -k --keepParent AdamPDFreader.app AdamPDFreader-macos.zip)
+          } 2>&1 | tee -a registro.txt
+      - name: Pruebas en Mac
+        if: matrix.nombre == 'macos'
+        run: cargo test --release --locked --target aarch64-apple-darwin 2>&1 | tee -a registro.txt
+      - name: Abrirla con un PDF y sacar una captura
+        if: matrix.nombre == 'macos'
+        run: |
+          mkdir -p capturas
+          open -n dist/AdamPDFreader.app --args "$PWD/tests/pdf/basico.pdf" 2>&1 | tee -a registro.txt
+          sleep 20
+          screencapture -x capturas/mac.png || echo "::warning::No se pudo sacar la captura."
+          if ! pgrep -x AdamPDFreader > /dev/null; then
+            echo "La aplicación de Mac se cerró sola al abrirla." | tee -a registro.txt
+            cat ~/Library/Logs/DiagnosticReports/AdamPDFreader*.ips 2>/dev/null | head -c 6000 | tee -a registro.txt || true
+            exit 1
+          fi
+
+      # --- iPhone y iPad ---
+      - name: Compilar para iPhone y iPad
+        if: matrix.nombre == 'ios'
+        run: |
+          cargo build --release --locked --bin AdamPDFreader --target aarch64-apple-ios 2>&1 | tee -a registro.txt
+          sh empaquetado/ios.sh 2>&1 | tee -a registro.txt
+      - name: Abrirla en un iPhone y un iPad simulados
+        if: matrix.nombre == 'ios'
+        run: |
+          cargo build --release --locked --bin AdamPDFreader --target aarch64-apple-ios-sim 2>&1 | tee -a registro.txt
+          sh empaquetado/ios.sh simulador 2>&1 | tee -a registro.txt
+          mkdir -p capturas
+          fallo=0
+          for modelo in iPhone iPad; do
+            id=$(xcrun simctl list devices available | grep "^ *$modelo" | grep -oE '[0-9A-F-]{36}' | tail -1 || true)
+            if [ -z "$id" ]; then
+              echo "::warning::GitHub no tiene un $modelo simulado."
+              continue
+            fi
+            {
+              echo "== $modelo $id"
+              xcrun simctl boot "$id" || true
+              xcrun simctl bootstatus "$id" -b | tail -1
+              xcrun simctl install "$id" dist/simulador/AdamPDFreader.app
+            } 2>&1 | tee -a registro.txt
+            # Al terminar de leerlo, la aplicación borra el archivo: por eso, una copia.
+            cp tests/pdf/basico.pdf "$RUNNER_TEMP/Prueba $modelo.pdf"
+            xcrun simctl launch --stdout="$RUNNER_TEMP/salida" --stderr="$RUNNER_TEMP/errores" \
+              "$id" com.adamtools.pdfreader "$RUNNER_TEMP/Prueba $modelo.pdf" 2>&1 | tee -a registro.txt
+            sleep 25
+            xcrun simctl io "$id" screenshot "capturas/$modelo.png" || echo "::warning::No se pudo sacar la captura."
+            # La primera columna es el número de proceso: «-» si ya no está.
+            if ! xcrun simctl spawn "$id" launchctl list | awk '/com.adamtools.pdfreader/ && $1 ~ /^[0-9]+$/ {vive=1} END {exit !vive}'; then
+              echo "La aplicación se cerró sola en el $modelo." | tee -a registro.txt
+              cat "$RUNNER_TEMP/salida" "$RUNNER_TEMP/errores" 2>/dev/null | tail -60 | tee -a registro.txt || true
+              cat ~/Library/Logs/DiagnosticReports/AdamPDFreader*.ips 2>/dev/null | head -c 6000 | tee -a registro.txt || true
+              fallo=1
+            fi
+            xcrun simctl shutdown "$id" || true
+          done
+          rm -r dist/simulador
+          exit $fallo
+
+      - name: Resumen del error
+        if: failure()
+        run: |
+          echo "::warning::Falló la versión de ${{ matrix.nombre }}. El motivo está en el resumen de esta ejecución."
+          {
+            echo "## Falló ${{ matrix.nombre }}"
+            echo "Para arreglarlo hace falta este texto:"
+            echo '```'
+            grep -nE '^(error|warning: unused)|panicked|FAILED|ld: |Undefined symbols' registro.txt | head -40 || true
+            echo "--- final ---"
+            tail -60 registro.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Guardar las capturas y el registro
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pruebas-${{ matrix.nombre }}
+          path: |
+            capturas/
+            registro.txt
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdamPDFreader-${{ matrix.nombre }}
+          path: |
+            dist/*.zip
+            dist/*.ipa
           if-no-files-found: error
 
   android:
@@ -149,8 +274,12 @@ jobs:
           cp descargas/AdamPDFreader-windows-arm/*.exe "salida/AdamPDFreader-$V-windows-arm64.exe"
           cp descargas/AdamPDFreader-linux/*.deb "salida/AdamPDFreader-$V-linux.deb"
           cp descargas/AdamPDFreader-linux/*.tar.gz "salida/AdamPDFreader-$V-linux.tar.gz"
-          if [ -d descargas/AdamPDFreader-macos ]; then # falta cuando está en pausa
+          # Estas dos pueden faltar: si fallan, no frenan a las demás.
+          if [ -d descargas/AdamPDFreader-macos ]; then
             cp descargas/AdamPDFreader-macos/*.zip "salida/AdamPDFreader-$V-macos.zip"
+          fi
+          if [ -d descargas/AdamPDFreader-ios ]; then
+            cp descargas/AdamPDFreader-ios/*.ipa "salida/AdamPDFreader-$V-ios.ipa"
           fi
           cp descargas/AdamPDFreader-android/*.apk "salida/AdamPDFreader-$V-android.apk"
           gh release create "$V" salida/* --title "AdamPDFreader $V" --generate-notes
